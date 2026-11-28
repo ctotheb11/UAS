@@ -69,6 +69,12 @@ hardware needed. You first decode its control packet once: see
 4. Bind each aircraft's ELRS receiver (same binding phrase per band to start),
    point its profile at the bridge's serial port, and fly.
 
+Both the TX and the aircraft RX use **omni** antennas — they cover the whole sky
+so the control link never depends on where the aircraft is. For pushing
+kilometers later (directional antennas, diversity, a GPS antenna tracker), see
+[`docs/long_range.md`](docs/long_range.md) — a ground-station add-on that leaves
+the cockpit and wiring unchanged.
+
 ## Profiles (the fleet)
 
 Edit `cockpit/config/models.yaml`. Shipped examples: `sim`, `skyrider`,
