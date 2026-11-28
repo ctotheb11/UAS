@@ -1,0 +1,36 @@
+# Aircraft profiles. One controller, many aircraft: switch with Tab in flight.
+# channel_map values are 1-based channel numbers (AETR = roll,pitch,throttle,yaw).
+active: sim
+
+models:
+  sim:
+    name: "Dummy / Sim (no hardware)"
+    backend: dummy
+    backend_opts: {}
+    channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4, arm: 5, mode: 6}
+    rates: {rpy_rate: 1.0, expo: 0.30, throttle_rate: 1.0, axis_slew: 8.0}
+    arm_requires_throttle_low: true
+
+  skyrider:
+    name: "Sky Rider Eagle 3 Pro (Wi-Fi)"
+    backend: skyrider_wifi
+    backend_opts: {ip: "172.16.10.1", port: 8080}   # <- set from your capture
+    channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4, arm: 5, mode: 6}
+    rates: {rpy_rate: 0.8, expo: 0.35, throttle_rate: 1.2, axis_slew: 6.0}
+    arm_requires_throttle_low: true
+
+  micro24:
+    name: "2.4 GHz Micro Quad (ELRS)"
+    backend: esp32_bridge
+    backend_opts: {port: "/dev/ttyUSB0", baud: 921600, band: 0}   # band 0 = 2.4
+    channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4, arm: 5, mode: 6}
+    rates: {rpy_rate: 1.0, expo: 0.35, throttle_rate: 1.0, axis_slew: 9.0}
+    arm_requires_throttle_low: true
+
+  longrange900:
+    name: "900 MHz Long Range (ELRS)"
+    backend: esp32_bridge
+    backend_opts: {port: "/dev/ttyUSB0", baud: 921600, band: 1}   # band 1 = 900
+    channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4, arm: 5, mode: 6}
+    rates: {rpy_rate: 0.9, expo: 0.30, throttle_rate: 0.8, axis_slew: 7.0}
+    arm_requires_throttle_low: true

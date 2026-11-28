@@ -1,0 +1,35 @@
+# Key bindings (pygame key names). Left hand WASD = throttle + yaw,
+# right hand arrows = pitch + roll -- the classic sim keyboard-fly layout.
+# Remap freely; every action below is optional.
+
+# Right stick (momentary, spring to center)
+roll_left: left
+roll_right: right
+pitch_forward: up
+pitch_back: down
+
+# Left stick
+yaw_left: a
+yaw_right: d
+throttle_up: w
+throttle_down: s
+throttle_cut: x        # instantly drop throttle to idle
+
+# Arm / safety
+arm_toggle: space
+disarm: backspace      # dedicated panic disarm
+
+# Flight modes -> mode channel low/mid/high
+mode_1: "1"
+mode_2: "2"
+mode_3: "3"
+
+# Band select (ELRS bridge only; ignored by Wi-Fi/dummy)
+band_24: f1
+band_900: f2
+
+# Fleet
+model_next: tab
+
+# App
+quit: escape
