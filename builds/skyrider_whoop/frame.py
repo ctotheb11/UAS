@@ -117,10 +117,12 @@ def motor_seat(cx, cy):
     lip = box(LATCH_LIP + 0.6, LATCH_W, 1.2, medge - LATCH_LIP/2, 0, pad_h)
     seat = seat + latch + lip
 
-    # screw boss + pilot at the GEAR end (-X): screw drops through the flange notch here
-    gedge = -GEAR_OD/2
-    boss = cyl(pad_h, 5.0, 24, 0).translate([gedge, 0, 0])
-    seat = seat + boss - cyl(pad_h + 1, SCREW_PILOT, 16, -0.5).translate([gedge, 0, 0])
+    # screw: bare pin hole only (no boss — a boss would cover the flange), at the
+    # gear end, 45 deg off the long axis, through the flange notch into the floor
+    pin_ang = np.radians(135.0)   # 45 deg from the gear-end axis (mirror = 225)
+    pr = GEAR_OD/2
+    px, py = pr*np.cos(pin_ang), pr*np.sin(pin_ang)
+    seat = seat - cyl(pad_h + 1, SCREW_PILOT, 16, -0.5).translate([px, py, 0])
 
     ang = np.degrees(np.arctan2(-cy, -cx))   # +X -> toward frame centre
     return seat.rotate([0, 0, ang]).translate([cx, cy, 0])
