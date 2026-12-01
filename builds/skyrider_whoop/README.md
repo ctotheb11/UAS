@@ -19,10 +19,15 @@ toggle: `DUCT_STYLE=A|B|C python3 frame.py` — A full ducts, **B thin rings
 | Pod height | 39.0 mm |
 | Base flange thickness | 2.82 mm |
 
-## Still placeholder (confirm after test-fit)
-- `FLANGE_DIA` — pod base flange diameter (seat pocket)
-- pod retention method — screws vs press-fit
-- prop-plane height above the deck (duct vertical position)
+## Motor seat (measured)
+Flange is obround: **⌀24.54 at the gear end, ⌀11.25 at the motor end, 29.92 mm
+long**. It press-fits into a matching stadium pocket; a ~2 mm latch hooks the
+gear-end edge and a **1 mm screw** drops through a flange notch into a boss on
+the opposite edge. Motor end points toward frame centre.
+
+## Still to confirm / add
+- prop-plane height above the deck (duct vertical position) — refine at test-fit
+- latch vs screw exact positions relative to the flange notches
 - landing gear (to be designed)
 
 ## Print
