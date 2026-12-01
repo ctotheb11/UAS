@@ -36,10 +36,16 @@ ARM_W        = 7.0
 RING_H       = {"A": 20.0, "B": 9.0, "C": 0.0}[DUCT_STYLE]
 SPOKES       = 2         # struts holding each motor seat inside its ring
 
-# -- motor seat (PLACEHOLDERS: confirm after test-fit) --
-SEAT_OD      = 30.0
-FLANGE_DIA   = 24.0      # <-- placeholder: pod base flange diameter
-SHAFT_HOLE   = 3.2
+# -- motor seat --
+FLANGE_DIA   = 30.0      # <-- PLACEHOLDER: pod base flange OD (confirm)
+SEAT_WALL    = 2.6       # wall around the flange pocket
+SEAT_FLOOR   = 2.4       # floor under the flange
+CENTER_CLEAR = 25.5      # clearance for the prop gear (24.54 + slop)
+MOTOR_CLEAR  = 13.0      # clearance for the motor body (11.25 + slop)
+MOTOR_OFFSET = 12.0      # gear centre -> motor centre
+LATCH_W      = 7.0       # latch tab width
+LATCH_LIP    = 2.0       # how far the hook overhangs the flange (~2 mm)
+SCREW_PILOT  = 1.3       # pilot for the retention screw (<-- confirm screw ⌀)
 
 # -- central mount + battery --
 STANDOFF_OD  = 4.4
@@ -85,17 +91,42 @@ def duct_ring(cx, cy):
 
 
 def motor_seat(cx, cy):
-    # seat pad with shaft hole through and a flange pocket on the underside
-    pad = cyl(DECK_TH, SEAT_OD, 48, 0)
-    pad = pad - cyl(DECK_TH+1, SHAFT_HOLE, 32, -0.5)
-    pad = pad - cyl(FLANGE_TH+0.2, FLANGE_DIA, 48, -0.1)   # flange pocket, bottom
-    return pad.translate([cx, cy, 0])
+    """Flange press-fits into a top pocket; gear+motor hang below through an
+    obround clearance; a latch hooks one edge; a screw drops through a flange
+    notch into a boss on the far edge. Built in local coords (motor offset along
+    +X), then rotated so +X points toward frame centre."""
+    pad_od = FLANGE_DIA + 2*SEAT_WALL
+    pad_h = FLANGE_TH + SEAT_FLOOR
+    seat = cyl(pad_h, pad_od, 56, 0)
+
+    # flange pocket (open at top)
+    seat = seat - cyl(FLANGE_TH+0.3, FLANGE_DIA, 56, SEAT_FLOOR)
+
+    # obround clearance for gear (centre) + motor (offset +X), through the floor
+    clear = cyl(pad_h+1, CENTER_CLEAR, 48, -0.5)
+    clear = clear + cyl(pad_h+1, MOTOR_CLEAR, 32, -0.5).translate([MOTOR_OFFSET, 0, 0])
+    clear = clear + box(MOTOR_OFFSET, MOTOR_CLEAR, pad_h+1, MOTOR_OFFSET/2, 0, -0.5)
+    seat = seat - clear
+
+    # latch: a tab at +Y rim with a lip overhanging the pocket
+    latch = box(LATCH_W, SEAT_WALL+LATCH_LIP, pad_h+1.4,
+                0, FLANGE_DIA/2 + SEAT_WALL/2 - LATCH_LIP/2, 0)
+    lip = box(LATCH_W, LATCH_LIP+0.6, 1.2, 0, FLANGE_DIA/2 - LATCH_LIP/2, pad_h)
+    seat = seat + latch + lip
+
+    # screw boss + pilot at -Y rim (screw goes through the flange notch here)
+    boss = cyl(pad_h, 5.0, 24, 0).translate([0, -(FLANGE_DIA/2), 0])
+    seat = seat + boss
+    seat = seat - cyl(pad_h+1, SCREW_PILOT, 16, -0.5).translate([0, -(FLANGE_DIA/2), 0])
+
+    ang = np.degrees(np.arctan2(-cy, -cx))   # +X -> toward centre
+    return seat.rotate([0, 0, ang]).translate([cx, cy, 0])
 
 
 def spokes(cx, cy):
     # struts from motor seat out to the duct ring (hold the seat centred)
     m = None
-    inner = SEAT_OD/2 - 1
+    inner = (FLANGE_DIA + 2*SEAT_WALL)/2 - 1
     outer = DUCT_ID/2 + 1
     for i in range(SPOKES):
         ang = 90*i + 45
@@ -170,7 +201,11 @@ def write_stl(manifold, path):
 
 if __name__ == "__main__":
     out = os.path.join(os.path.dirname(__file__), "frame.stl")
-    model = build()
+    if os.environ.get("SEAT_ONLY"):
+        out = os.path.join(os.path.dirname(__file__), "seat.stl")
+        model = motor_seat(0.0, -40.0)   # one seat, motor offset pointing "up" in view
+    else:
+        model = build()
     n = write_stl(model, out)
     bb = model.bounding_box()
     print(f"style={DUCT_STYLE}  tris={n}")
