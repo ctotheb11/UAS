@@ -29,7 +29,7 @@ FLANGE_TH    = 2.82      # base flange thickness
 
 # -- design choices --
 TIP_CLEAR    = 1.5       # prop tip -> duct inner wall
-DUCT_WALL    = 2.2
+DUCT_WALL    = 1.2       # thin visual ring = ~3 perimeters at 0.4 mm (not crash structure)
 MOTOR_SPACING= 128.0     # adjacent motor centre-to-centre (ducts just clear)
 DECK_TH      = 3.0
 ARM_W        = 7.0
