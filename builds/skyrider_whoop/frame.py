@@ -45,7 +45,7 @@ MOTOR_CLEAR  = 13.0      # clearance for the motor body (11.25 + slop)
 MOTOR_OFFSET = 12.0      # gear centre -> motor centre
 LATCH_W      = 7.0       # latch tab width
 LATCH_LIP    = 2.0       # how far the hook overhangs the flange (~2 mm)
-SCREW_PILOT  = 1.3       # pilot for the retention screw (<-- confirm screw ⌀)
+SCREW_PILOT  = 0.85      # pilot for a 1 mm self-tapping retention screw
 
 # -- central mount + battery --
 STANDOFF_OD  = 4.4
