@@ -111,11 +111,19 @@ def motor_seat(cx, cy):
     # centre clearance for the output hub/shaft under the gear
     seat = seat - cyl(pad_h + 1, CENTER_HUB, 32, -0.5)
 
-    # latch tab at the MOTOR end (+X) with a lip overhanging the pocket
+    # latch tab at the MOTOR end (+X) with a hook lip overhanging the pocket.
+    # Lip underside = flange top (pad_h) so it clamps; a 45-deg lead-in ramp lets
+    # the flange cam the latch outward and snap under as it seats.
     medge = MOTOR_OFFSET + MOTOR_OD/2
     latch = box(SEAT_WALL + LATCH_LIP, LATCH_W, pad_h + 1.4, medge + SEAT_WALL/2 - LATCH_LIP/2, 0, 0)
     lip = box(LATCH_LIP + 0.6, LATCH_W, 1.2, medge - LATCH_LIP/2, 0, pad_h)
     seat = seat + latch + lip
+    # lead-in ramp: bevel the lip's inner-bottom edge
+    ramp = box(2.6, LATCH_W + 2, 2.6, 0, 0, 0).rotate([0, 45, 0]).translate([medge - LATCH_LIP - 0.3, 0, pad_h])
+    seat = seat - ramp
+    # flex relief slots either side of the latch so the arm can spring outward
+    for sy in (1, -1):
+        seat = seat - box(SEAT_WALL + LATCH_LIP + 1, 1.0, pad_h + 2, medge + SEAT_WALL/2, sy*(LATCH_W/2 + 0.5), -0.5)
 
     # screw: bare pin hole only (no boss — a boss would cover the flange), at the
     # gear end, 45 deg off the long axis, through the flange notch into the floor
