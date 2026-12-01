@@ -111,14 +111,16 @@ def motor_seat(cx, cy):
     # centre clearance for the output hub/shaft under the gear
     seat = seat - cyl(pad_h + 1, CENTER_HUB, 32, -0.5)
 
-    # latch tab at +Y (gear-end wide side) with a lip overhanging the pocket
-    latch = box(LATCH_W, SEAT_WALL + LATCH_LIP, pad_h + 1.4, 0, GEAR_OD/2 + SEAT_WALL/2 - LATCH_LIP/2, 0)
-    lip = box(LATCH_W, LATCH_LIP + 0.6, 1.2, 0, GEAR_OD/2 - LATCH_LIP/2, pad_h)
+    # latch tab at the MOTOR end (+X) with a lip overhanging the pocket
+    medge = MOTOR_OFFSET + MOTOR_OD/2
+    latch = box(SEAT_WALL + LATCH_LIP, LATCH_W, pad_h + 1.4, medge + SEAT_WALL/2 - LATCH_LIP/2, 0, 0)
+    lip = box(LATCH_LIP + 0.6, LATCH_W, 1.2, medge - LATCH_LIP/2, 0, pad_h)
     seat = seat + latch + lip
 
-    # screw boss + pilot at -Y (screw drops through the flange notch here)
-    boss = cyl(pad_h, 5.0, 24, 0).translate([0, -(GEAR_OD/2), 0])
-    seat = seat + boss - cyl(pad_h + 1, SCREW_PILOT, 16, -0.5).translate([0, -(GEAR_OD/2), 0])
+    # screw boss + pilot at the GEAR end (-X): screw drops through the flange notch here
+    gedge = -GEAR_OD/2
+    boss = cyl(pad_h, 5.0, 24, 0).translate([gedge, 0, 0])
+    seat = seat + boss - cyl(pad_h + 1, SCREW_PILOT, 16, -0.5).translate([gedge, 0, 0])
 
     ang = np.degrees(np.arctan2(-cy, -cx))   # +X -> toward frame centre
     return seat.rotate([0, 0, ang]).translate([cx, cy, 0])
