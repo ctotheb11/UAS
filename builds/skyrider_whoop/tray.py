@@ -70,18 +70,20 @@ def build(orient):
         cr = cr.rotate([0, 0, 90])
         sl = sl.rotate([0, 0, 90])
 
-    long_needed = CELL_LEN + 2*END_WALL + 2
-    if orient == "NS":
-        bx = max(long_needed, MOUNT_NS + 2*MOUNT_MARGIN)
-        by = MOUNT_EW + 2*MOUNT_MARGIN
-    else:
-        bx = MOUNT_NS + 2*MOUNT_MARGIN
-        by = max(long_needed, MOUNT_EW + 2*MOUNT_MARGIN)
+    half_long = CELL_LEN/2 + END_WALL + 2
+    half_cross = OD/2 + 6
+    cell_hx, cell_hy = (half_long, half_cross) if orient == "NS" else (half_cross, half_long)
+    bx = 2*max(cell_hx, MOUNT_EW/2 + MOUNT_MARGIN)
+    by = 2*max(cell_hy, MOUNT_NS/2 + MOUNT_MARGIN)
 
     body = box(bx, by, BASE_TH) + cr - sl
-    for mx in (-MOUNT_NS/2, MOUNT_NS/2):
-        for my in (-MOUNT_EW/2, MOUNT_EW/2):
-            body = body - Manifold.cylinder(BASE_TH + 2, MOUNT_HOLE/2, MOUNT_HOLE/2, 20, True).translate([mx, my, BASE_TH/2])
+    # screw holes in a N-E-S-W diamond: N/S = 57 apart (on Y), E/W = 53 apart (on X)
+    holes = [(0,  MOUNT_NS/2),   # N
+             (0, -MOUNT_NS/2),   # S
+             ( MOUNT_EW/2, 0),   # E
+             (-MOUNT_EW/2, 0)]   # W
+    for (mx, my) in holes:
+        body = body - Manifold.cylinder(BASE_TH + 2, MOUNT_HOLE/2, MOUNT_HOLE/2, 20, True).translate([mx, my, BASE_TH/2])
     return body
 
 
