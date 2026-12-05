@@ -73,9 +73,9 @@ def strap_positions(orient):
 def base_hull(orient):
     # minimal base: a plus/cross — spine along the cell (covers the in-line holes
     # + strap slots), thin arms out to the two perpendicular holes, corners gone.
-    PAD = 5.5
-    SPINE_HW = OD/2 + 2.5                       # spine just hugs the cradle (no strap slots)
-    ARM_HH = 8.0                                # arm half-height
+    PAD = 4.0                                   # small collar around each hole
+    SPINE_HW = OD/2 + 1.5                       # spine just hugs the cradle (no strap slots)
+    ARM_HH = 4.0                                # slim arm half-height (8 mm struts)
     spine_len = CELL_LEN + 2*END_WALL
     if orient == "EW":                          # cell runs along Y
         spine = box(2*SPINE_HW, spine_len, BASE_TH)
