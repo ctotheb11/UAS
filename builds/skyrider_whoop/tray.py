@@ -63,6 +63,25 @@ def strap_cutters():
     return s
 
 
+HOLES = lambda: [(0, MOUNT_NS/2), (0, -MOUNT_NS/2), (MOUNT_EW/2, 0), (-MOUNT_EW/2, 0)]  # N,S,E,W
+
+def strap_positions(orient):
+    if orient == "NS":
+        return [(sx, sy) for sx in (-CELL_LEN*0.28, CELL_LEN*0.28) for sy in (-(OD/2+5), (OD/2+5))]
+    return [(sx, sy) for sy in (-CELL_LEN*0.28, CELL_LEN*0.28) for sx in (-(OD/2+5), (OD/2+5))]
+
+def base_hull(orient):
+    # minimal base: hull of the cradle footprint + a pad at each hole and strap slot
+    PAD = 5.5
+    if orient == "NS":
+        parts = box(CELL_LEN + 2*END_WALL, OD, BASE_TH)
+    else:
+        parts = box(OD, CELL_LEN + 2*END_WALL, BASE_TH)
+    for (px, py) in HOLES() + strap_positions(orient):
+        parts = parts + Manifold.cylinder(BASE_TH, PAD, PAD, 28, True).translate([px, py, BASE_TH/2])
+    return parts.hull()
+
+
 def build(orient):
     cr = cradle_and_ends()
     sl = strap_cutters()
@@ -70,19 +89,8 @@ def build(orient):
         cr = cr.rotate([0, 0, 90])
         sl = sl.rotate([0, 0, 90])
 
-    half_long = CELL_LEN/2 + END_WALL + 2
-    half_cross = OD/2 + 6
-    cell_hx, cell_hy = (half_long, half_cross) if orient == "NS" else (half_cross, half_long)
-    bx = 2*max(cell_hx, MOUNT_EW/2 + MOUNT_MARGIN)
-    by = 2*max(cell_hy, MOUNT_NS/2 + MOUNT_MARGIN)
-
-    body = box(bx, by, BASE_TH) + cr - sl
-    # screw holes in a N-E-S-W diamond: N/S = 57 apart (on Y), E/W = 53 apart (on X)
-    holes = [(0,  MOUNT_NS/2),   # N
-             (0, -MOUNT_NS/2),   # S
-             ( MOUNT_EW/2, 0),   # E
-             (-MOUNT_EW/2, 0)]   # W
-    for (mx, my) in holes:
+    body = base_hull(orient) + cr - sl
+    for (mx, my) in HOLES():
         body = body - Manifold.cylinder(BASE_TH + 2, MOUNT_HOLE/2, MOUNT_HOLE/2, 20, True).translate([mx, my, BASE_TH/2])
     return body
 
