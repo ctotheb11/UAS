@@ -43,15 +43,10 @@ def xcyl(length, d, seg=SEG):
 
 
 def cradle_and_ends():
-    # cell along X, sitting on the base; cavity hollowed, top opened, end stops
+    # cell along X, sitting on the base; cavity hollowed, top opened. No end stops.
     cr = xcyl(CELL_LEN, OD).translate([0, 0, Z])
     cr = cr - xcyl(CELL_LEN + 2, ID).translate([0, 0, Z])
     cr = cr - box(CELL_LEN + 2, OD + 2, OD, 0, 0, Z)
-    wall_h = Z + ID*0.18
-    for ex in (-(CELL_LEN/2 + END_WALL/2), (CELL_LEN/2 + END_WALL/2)):
-        w = box(END_WALL, OD, wall_h, ex, 0, 0)
-        w = w - box(END_WALL + 1, NOTCH_W, wall_h, ex, 0, Z)
-        cr = cr + w
     return cr
 
 def strap_cutters():
