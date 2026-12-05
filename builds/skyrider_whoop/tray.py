@@ -74,7 +74,7 @@ def base_hull(orient):
     # minimal base: a plus/cross — spine along the cell (covers the in-line holes
     # + strap slots), thin arms out to the two perpendicular holes, corners gone.
     PAD = 5.5
-    SPINE_HW = OD/2 + 5 + STRAP_SLOT/2 + 1.5   # half-width that still contains the strap slots
+    SPINE_HW = OD/2 + 2.5                       # spine just hugs the cradle (no strap slots)
     ARM_HH = 8.0                                # arm half-height
     spine_len = CELL_LEN + 2*END_WALL
     if orient == "EW":                          # cell runs along Y
@@ -91,12 +91,10 @@ def base_hull(orient):
 
 def build(orient):
     cr = cradle_and_ends()
-    sl = strap_cutters()
     if orient == "EW":
         cr = cr.rotate([0, 0, 90])
-        sl = sl.rotate([0, 0, 90])
 
-    body = base_hull(orient) + cr - sl
+    body = base_hull(orient) + cr
     for (mx, my) in HOLES():
         body = body - Manifold.cylinder(BASE_TH + 2, MOUNT_HOLE/2, MOUNT_HOLE/2, 20, True).translate([mx, my, BASE_TH/2])
     return body
