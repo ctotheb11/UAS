@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """21700 battery tray/cradle (holds one cell, ⌀21.25 x 70.5 mm).
 
-Half-pipe cradle + flat base with strap slots and end stops (lead notch). The
-base is left flat/solid for now — the drone-mount interface (holes/clip) gets
-added once that dimension is known.
+Half-pipe cradle + flat base with strap slots and end stops (lead notch), on a
+57 (N-S) x 53 (E-W) 4-hole mount. Builds both cell orientations:
 
-Usage:  python3 tray.py     # writes tray.stl
-Needs:  pip install manifold3d numpy
+    python3 tray.py        # writes tray_ns.stl AND tray_ew.stl
+Needs: pip install manifold3d numpy
 """
 import os, struct, numpy as np
 from manifold3d import Manifold
@@ -16,25 +15,23 @@ CELL_DIA = 21.25
 CELL_LEN = 70.5
 
 # -- design --
-RADIAL_CLEAR = 0.6          # fit clearance on diameter
-WALL         = 2.2          # cradle wall
-BASE_TH      = 2.6          # base plate thickness
-STRAP_W      = 9.0          # strap slot length (along cell axis)
-STRAP_SLOT   = 3.2          # strap slot width
-END_WALL     = 1.8          # end-stop thickness
-NOTCH_W      = 10.0         # lead/contact notch in the end stops
+RADIAL_CLEAR = 0.6
+WALL         = 2.2
+BASE_TH      = 2.6
+STRAP_W      = 9.0
+STRAP_SLOT   = 3.2
+END_WALL     = 1.8
+NOTCH_W      = 10.0
 
-# -- drone mount: rectangular flat pattern (cell runs N-S, along the 57) --
-MOUNT_NS     = 57.0         # hole spacing north-south (along cell axis / X)
-MOUNT_EW     = 53.0         # hole spacing east-west (across / Y)
-MOUNT_HOLE   = 2.2          # <-- PLACEHOLDER: mount screw clearance (confirm size)
-MOUNT_MARGIN = 6.0          # material around the outer holes
+# -- drone mount: rectangular flat pattern --
+MOUNT_NS     = 57.0        # hole spacing north-south
+MOUNT_EW     = 53.0        # hole spacing east-west
+MOUNT_HOLE   = 1.1         # clearance for a 1 mm mount screw
+MOUNT_MARGIN = 6.0
 
 ID = CELL_DIA + RADIAL_CLEAR
 OD = ID + 2*WALL
-BASE_NS = max(CELL_LEN + 2*END_WALL + 2, MOUNT_NS + 2*MOUNT_MARGIN)
-BASE_EW = MOUNT_EW + 2*MOUNT_MARGIN
-Z = BASE_TH + ID/2.0        # cell-axis height
+Z = BASE_TH + ID/2.0
 SEG = 96
 
 
@@ -42,35 +39,49 @@ def box(x, y, z, cx=0.0, cy=0.0, cz=0.0):
     return Manifold.cube([x, y, z], True).translate([cx, cy, cz + z/2.0])
 
 def xcyl(length, d, seg=SEG):
-    # cylinder along X, centred at origin
     return Manifold.cylinder(length, d/2.0, d/2.0, seg, True).rotate([0, 90, 0])
 
 
-def build():
-    # base plate (sized to the 57 x 53 mount pattern)
-    body = box(BASE_NS, BASE_EW, BASE_TH, 0, 0, 0)
-    # cradle (solid), then hollow the cell cavity, then open the top
-    body = body + xcyl(CELL_LEN, OD).translate([0, 0, Z])
-    body = body - xcyl(CELL_LEN + 2, ID).translate([0, 0, Z])
-    body = body - box(CELL_LEN + 2, OD + 2, OD, 0, 0, Z)     # remove everything above the axis
-
-    # strap slots (two straps, a slot each side of the cradle)
-    for sx in (-CELL_LEN*0.28, CELL_LEN*0.28):
-        for sy in (-(OD/2 + 5), (OD/2 + 5)):
-            body = body - box(STRAP_W, STRAP_SLOT, BASE_TH + 2, sx, sy, -0.5)
-
-    # end stops with a lead/contact notch
+def cradle_and_ends():
+    # cell along X, sitting on the base; cavity hollowed, top opened, end stops
+    cr = xcyl(CELL_LEN, OD).translate([0, 0, Z])
+    cr = cr - xcyl(CELL_LEN + 2, ID).translate([0, 0, Z])
+    cr = cr - box(CELL_LEN + 2, OD + 2, OD, 0, 0, Z)
     wall_h = Z + ID*0.18
     for ex in (-(CELL_LEN/2 + END_WALL/2), (CELL_LEN/2 + END_WALL/2)):
         w = box(END_WALL, OD, wall_h, ex, 0, 0)
-        w = w - box(END_WALL + 1, NOTCH_W, wall_h, ex, 0, Z)   # notch from axis up
-        body = body + w
+        w = w - box(END_WALL + 1, NOTCH_W, wall_h, ex, 0, Z)
+        cr = cr + w
+    return cr
 
-    # --- DRONE MOUNT: 4 holes at the corners of the 57 x 53 rectangle ---
+def strap_cutters():
+    s = None
+    for sx in (-CELL_LEN*0.28, CELL_LEN*0.28):
+        for sy in (-(OD/2 + 5), (OD/2 + 5)):
+            b = box(STRAP_W, STRAP_SLOT, BASE_TH + 2, sx, sy, -0.5)
+            s = b if s is None else s + b
+    return s
+
+
+def build(orient):
+    cr = cradle_and_ends()
+    sl = strap_cutters()
+    if orient == "EW":
+        cr = cr.rotate([0, 0, 90])
+        sl = sl.rotate([0, 0, 90])
+
+    long_needed = CELL_LEN + 2*END_WALL + 2
+    if orient == "NS":
+        bx = max(long_needed, MOUNT_NS + 2*MOUNT_MARGIN)
+        by = MOUNT_EW + 2*MOUNT_MARGIN
+    else:
+        bx = MOUNT_NS + 2*MOUNT_MARGIN
+        by = max(long_needed, MOUNT_EW + 2*MOUNT_MARGIN)
+
+    body = box(bx, by, BASE_TH) + cr - sl
     for mx in (-MOUNT_NS/2, MOUNT_NS/2):
         for my in (-MOUNT_EW/2, MOUNT_EW/2):
-            hole = Manifold.cylinder(BASE_TH + 2, MOUNT_HOLE/2, MOUNT_HOLE/2, 24, True)
-            body = body - hole.translate([mx, my, BASE_TH/2])
+            body = body - Manifold.cylinder(BASE_TH + 2, MOUNT_HOLE/2, MOUNT_HOLE/2, 20, True).translate([mx, my, BASE_TH/2])
     return body
 
 
@@ -92,8 +103,9 @@ def write_stl(manifold, path):
 
 
 if __name__ == "__main__":
-    out = os.path.join(os.path.dirname(__file__), "tray.stl")
-    m = build()
-    n = write_stl(m, out)
-    print(f"tris={n}  bbox={m.bounding_box()}")
-    print(f"wrote {out}")
+    here = os.path.dirname(__file__)
+    for orient in ("NS", "EW"):
+        m = build(orient)
+        out = os.path.join(here, f"tray_{orient.lower()}.stl")
+        n = write_stl(m, out)
+        print(f"{orient}: tris={n} bbox={m.bounding_box()} -> {out}")
