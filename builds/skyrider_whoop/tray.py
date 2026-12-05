@@ -16,11 +16,11 @@ CELL_LEN = 70.5
 
 # -- design --
 RADIAL_CLEAR = 0.6
-WALL         = 2.2
-BASE_TH      = 2.6
+WALL         = 1.0       # all tray walls 1 mm
+BASE_TH      = 1.0
 STRAP_W      = 9.0
 STRAP_SLOT   = 3.2
-END_WALL     = 1.8
+END_WALL     = 1.0
 NOTCH_W      = 10.0
 
 # -- drone mount: rectangular flat pattern --
