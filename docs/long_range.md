@@ -124,3 +124,44 @@ save a link that's failing from a bad aircraft antenna or no failsafe.
   `firmware/esp32_crsf_bridge/`.
 - Diversity is mostly an antenna/receiver choice, documented here so the wiring
   and binding in the main README don't change when you add it.
+
+---
+
+## 6. Worked example: dual-band log-periodic (Yagi) on the ground
+
+A cheap, effective ground-side directional: a **dual-band log-periodic** antenna
+(e.g. Tupavco TP512-class), **~9 dBi**, covering **806–960 MHz and 1.7–2.5 GHz**
+on an **N** connector. One antenna serves the whole fleet because its two ranges
+line up with both ELRS bands:
+
+| Antenna range | ELRS band it covers | When |
+|---|---|---|
+| 1.7–2.5 GHz | **2.4 GHz** (BetaFPV Micro TX) | now |
+| 806–960 MHz | **900 MHz** module | when added later |
+
+Coverage is a property of the antenna, not the module — so with only the 2.4 TX
+today you use its 2.4 range, and the same antenna carries over to 900 later with
+nothing to re-buy.
+
+**Hook-up (BetaFPV Micro TX, 2.4):**
+1. The module jack is **SMA**; the antenna is **N**. Get an **N-to-SMA pigtail**,
+   matching genders (antenna usually N-female, module SMA-female → cable with
+   N-male + SMA-male).
+2. Remove the stock Moxon, fit the pigtail, screw the antenna on.
+3. Mount on a tripod/mast at the ground station, point down the flight line.
+
+**Use it right:**
+- Directional → **ground side only**, aimed at the aircraft; the **aircraft RX
+  stays omni**.
+- **Match polarization:** for a vertical whip on the craft, mount the antenna
+  with its elements vertical.
+- Best as the directional half of a **diversity** pair with an omni; solo it
+  suits **one-direction long-range cruising**, not flying all around yourself.
+
+**Caveats:**
+- A broadband log-periodic's "9 dBi" is a nominal/peak figure that varies across
+  the range — solid directional gain on 2.4, but a purpose-built 2.4-only panel
+  would edge it. Fine for extending the link in one direction, and it doubles as
+  the 900 ground antenna later.
+- Legal: the 9 dBi is legal headroom under **Part 97.215** (limit is 1 W TX
+  output, not EIRP). Keep VLOS and a proven failsafe.
