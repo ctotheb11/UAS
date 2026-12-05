@@ -24,9 +24,16 @@ STRAP_SLOT   = 3.2          # strap slot width
 END_WALL     = 1.8          # end-stop thickness
 NOTCH_W      = 10.0         # lead/contact notch in the end stops
 
+# -- drone mount: rectangular flat pattern (cell runs N-S, along the 57) --
+MOUNT_NS     = 57.0         # hole spacing north-south (along cell axis / X)
+MOUNT_EW     = 53.0         # hole spacing east-west (across / Y)
+MOUNT_HOLE   = 2.2          # <-- PLACEHOLDER: mount screw clearance (confirm size)
+MOUNT_MARGIN = 6.0          # material around the outer holes
+
 ID = CELL_DIA + RADIAL_CLEAR
 OD = ID + 2*WALL
-BASE_W = OD + 24.0
+BASE_NS = max(CELL_LEN + 2*END_WALL + 2, MOUNT_NS + 2*MOUNT_MARGIN)
+BASE_EW = MOUNT_EW + 2*MOUNT_MARGIN
 Z = BASE_TH + ID/2.0        # cell-axis height
 SEG = 96
 
@@ -40,8 +47,8 @@ def xcyl(length, d, seg=SEG):
 
 
 def build():
-    # base plate
-    body = box(CELL_LEN, BASE_W, BASE_TH, 0, 0, 0)
+    # base plate (sized to the 57 x 53 mount pattern)
+    body = box(BASE_NS, BASE_EW, BASE_TH, 0, 0, 0)
     # cradle (solid), then hollow the cell cavity, then open the top
     body = body + xcyl(CELL_LEN, OD).translate([0, 0, Z])
     body = body - xcyl(CELL_LEN + 2, ID).translate([0, 0, Z])
@@ -59,7 +66,11 @@ def build():
         w = w - box(END_WALL + 1, NOTCH_W, wall_h, ex, 0, Z)   # notch from axis up
         body = body + w
 
-    # --- DRONE MOUNT INTERFACE: added once the mount dimension is known ---
+    # --- DRONE MOUNT: 4 holes at the corners of the 57 x 53 rectangle ---
+    for mx in (-MOUNT_NS/2, MOUNT_NS/2):
+        for my in (-MOUNT_EW/2, MOUNT_EW/2):
+            hole = Manifold.cylinder(BASE_TH + 2, MOUNT_HOLE/2, MOUNT_HOLE/2, 24, True)
+            body = body - hole.translate([mx, my, BASE_TH/2])
     return body
 
 
