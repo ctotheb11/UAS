@@ -46,7 +46,7 @@ def cradle_and_ends():
     # cell along X, sitting on the base; cavity hollowed, top opened, end stops
     cr = xcyl(CELL_LEN, OD).translate([0, 0, Z])
     cr = cr - xcyl(CELL_LEN + 2, ID).translate([0, 0, Z])
-    cr = cr - box(CELL_LEN + 2, OD + 2, OD, 0, 0, Z)
+    cr = cr - box(CELL_LEN + 2, OD + 2, OD, 0, 0, Z + ID*0.25)   # walls wrap above centre (clip)
     wall_h = Z + ID*0.18
     for ex in (-(CELL_LEN/2 + END_WALL/2), (CELL_LEN/2 + END_WALL/2)):
         w = box(END_WALL, OD, wall_h, ex, 0, 0)
@@ -74,7 +74,7 @@ def base_hull(orient):
     # minimal base: a plus/cross — spine along the cell (covers the in-line holes
     # + strap slots), thin arms out to the two perpendicular holes, corners gone.
     PAD = 4.0                                   # small collar around each hole
-    SPINE_HW = OD/2 + 1.5                       # spine just hugs the cradle (no strap slots)
+    SPINE_HW = OD/2 + 0.3                       # spine slimmed right down to the cradle
     ARM_HH = 4.0                                # slim arm half-height (8 mm struts)
     spine_len = CELL_LEN + 2*END_WALL
     if orient == "EW":                          # cell runs along Y
