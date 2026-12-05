@@ -71,15 +71,22 @@ def strap_positions(orient):
     return [(sx, sy) for sy in (-CELL_LEN*0.28, CELL_LEN*0.28) for sx in (-(OD/2+5), (OD/2+5))]
 
 def base_hull(orient):
-    # minimal base: hull of the cradle footprint + a pad at each hole and strap slot
+    # minimal base: a plus/cross — spine along the cell (covers the in-line holes
+    # + strap slots), thin arms out to the two perpendicular holes, corners gone.
     PAD = 5.5
-    if orient == "NS":
-        parts = box(CELL_LEN + 2*END_WALL, OD, BASE_TH)
-    else:
-        parts = box(OD, CELL_LEN + 2*END_WALL, BASE_TH)
-    for (px, py) in HOLES() + strap_positions(orient):
-        parts = parts + Manifold.cylinder(BASE_TH, PAD, PAD, 28, True).translate([px, py, BASE_TH/2])
-    return parts.hull()
+    SPINE_HW = OD/2 + 5 + STRAP_SLOT/2 + 1.5   # half-width that still contains the strap slots
+    ARM_HH = 8.0                                # arm half-height
+    spine_len = CELL_LEN + 2*END_WALL
+    if orient == "EW":                          # cell runs along Y
+        spine = box(2*SPINE_HW, spine_len, BASE_TH)
+        arm = box(2*(MOUNT_EW/2 + PAD), 2*ARM_HH, BASE_TH)
+    else:                                       # cell runs along X
+        spine = box(spine_len, 2*SPINE_HW, BASE_TH)
+        arm = box(2*ARM_HH, 2*(MOUNT_NS/2 + PAD), BASE_TH)
+    base = spine + arm
+    for (px, py) in HOLES():                     # rounded pad at every hole
+        base = base + Manifold.cylinder(BASE_TH, PAD, PAD, 24, True).translate([px, py, BASE_TH/2])
+    return base
 
 
 def build(orient):
