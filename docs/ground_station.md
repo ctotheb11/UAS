@@ -115,8 +115,11 @@ DJI/Autel control and video, ELRS with a bind phrase) can't be read.
   between 433.92 and 915 MHz every 30 s. It names 200+ kinds of device that
   broadcast in the open (weather stations, tire-pressure sensors, door and
   motion sensors, doorbells, remotes, utility meters) with their readings.
-  Unzip the Windows build from its releases page into `rf_survey/tools/`, or
-  set `RTL_433` to `rtl_433.exe`'s path. The RTL-SDR does one job at a time:
+  It lives in `rf_survey/tools/rtl_433/` (the Windows x64 zip from its
+  releases page, not in git); the ground station uses the self-contained
+  `rtl_433_64bit_static.exe`, because the standard `rtl_433.exe` needs the
+  Microsoft C++ runtime. Or set `RTL_433` to another copy's path. If the
+  RTL-SDR is missing or needs its WinUSB driver (Zadig), the panel says so. The RTL-SDR does one job at a time:
   this stops the wide sweep, and starting the sweep stops this. If Windows
   Smart App Control blocks it, the panel says so.
 - When the decoder is off and the RF tab's sweep is running, the same panel

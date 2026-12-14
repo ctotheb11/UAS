@@ -14,6 +14,7 @@ be used by one program at a time: starting this stops the wide sweep.
 from __future__ import annotations
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -21,6 +22,7 @@ import time
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1] / "rf_survey" / "tools"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 DEFAULT_FREQS = ["433.92M", "915M"]
 HOP_S = 30
 STALE_S = 600.0
@@ -33,7 +35,8 @@ def find_rtl_433() -> str | None:
     if env:
         return env
     if TOOLS.is_dir():
-        found = sorted(TOOLS.rglob("rtl_433*.exe"))
+        # the self-contained build first: the standard one needs the Microsoft C++ runtime installed
+        found = sorted(TOOLS.rglob("rtl_433*.exe"), key=lambda p: ("static" not in p.name, p.name))
         if found:
             return str(found[0])
     return shutil.which("rtl_433")
@@ -47,6 +50,7 @@ class IsmDecoder:
         self.lock = threading.Lock()
         self._dev: dict[str, dict] = {}
         self.messages = 0
+        self._last_err = ""
 
     @property
     def running(self) -> bool:
@@ -60,7 +64,8 @@ class IsmDecoder:
             self.status = ("433/915 decoder: rtl_433 isn't installed. Unzip the Windows build from "
                            "github.com/merbanan/rtl_433/releases into rf_survey/tools/")
             return
-        cmd = [exe, "-F", "json", "-M", "level", "-M", "protocol"]
+        self._last_err = ""
+        cmd = [exe, "-F", "json", "-F", "log", "-M", "level", "-M", "protocol"]
         for f in self.freqs:
             cmd += ["-f", f]
         if len(self.freqs) > 1:
@@ -88,15 +93,29 @@ class IsmDecoder:
 
     def _read(self, proc):
         for line in proc.stdout:
-            self.feed_line(line)
+            if not self.feed_line(line):
+                self._note(line)
+        proc.wait()
         if self.proc is proc:
-            self.status = "433/915 decoder: rtl_433 stopped (is the RTL-SDR plugged in and free?)"
+            time.sleep(0.3)   # let the error reader catch rtl_433's last words
+            why = self._last_err or "is the RTL-SDR plugged in, and not in use by the RF tab's sweep?"
+            self.status = f"433/915 decoder: rtl_433 stopped. {why}"
 
     def _read_err(self, proc):
         for line in proc.stderr:
-            low = line.lower()
-            if "no supported devices" in low or "usb_open error" in low or "failed to open" in low:
-                self.status = "433/915 decoder: " + line.strip()[:120]
+            self._note(line)
+
+    def _note(self, line):
+        """rtl_433's log lines: keep the reason it stopped, show what it's tuned to."""
+        line = ANSI.sub("", line).strip()
+        low = line.lower()
+        if "no supported devices" in low:
+            self._last_err = "No RTL-SDR found: plug it in (it shows as 'Bulk-In' or 'RTL2838' in Device Manager)."
+        elif "usb_open error" in low or "failed to open" in low or "access" in low and "denied" in low:
+            self._last_err = ("The RTL-SDR can't be opened: it needs the WinUSB driver (install it once with "
+                              "Zadig), or another program is using it.")
+        elif "tuned to" in low and self.running:
+            self.status = f"433/915 decoder: {line[:100]}"
 
     def feed_line(self, line: str, now: float | None = None) -> bool:
         line = line.strip()
