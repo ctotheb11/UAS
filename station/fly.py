@@ -22,7 +22,9 @@ def _norm(ch, cmap, name, default, centre=1500):
     return (ch[cmap.get(name, default) - 1] - centre) / 500.0
 
 
-def draw_fly(surf, eng, model, telem, status, flash, feed, src, sticks, models, order, idx):
+def draw_fly(surf, eng, model, telem, status, flash, feed, src, sticks, models, order, idx, hits=None, offset=(0, 0)):
+    """hits (optional list) collects (window rect, ("model", index)) for the clickable aircraft list."""
+    hits = [] if hits is None else hits
     W, H = surf.get_size()
     L = max(470, min(620, W * 42 // 100))
     ch = eng.channels_us()
@@ -32,8 +34,10 @@ def draw_fly(surf, eng, model, telem, status, flash, feed, src, sticks, models, 
     # ---- header ----
     text(surf, model.name, (14, 8), FG, 22, True, maxw=L - 170)
     text(surf, "ARMED" if armed else "DISARMED", (L - 8, 6), RED if armed else DIM, 24, True, right=True)
-    mode = f"mode {eng.mode}" + (f"  ({telem['mode']})" if telem.get("mode") else "")
-    text(surf, mode, (14, 36), DIM, 13)
+    low = status.lower().replace("no hardware", "")
+    st_col = AMBER if any(w in low for w in ("lost", "fail", "refused", "error", "no ", "not ")) else DIM
+    mode = f"mode {eng.mode}" + (f" ({telem['mode']})" if telem.get("mode") else "")
+    text(surf, f"{status}   |   {mode}", (14, 36), st_col, 13, maxw=L - 200)
     if "vehicle_armed" in telem:
         va = telem["vehicle_armed"]
         text(surf, "vehicle reports " + ("ARMED" if va else "disarmed"), (L - 8, 36), RED if va else DIM, 13,
@@ -94,24 +98,24 @@ def draw_fly(surf, eng, model, telem, status, flash, feed, src, sticks, models, 
                 break
             text(surf, f"{n:>2} {name:<9}{ch[n - 1]:>5}", (cx, y), FG, 13, maxw=cw)
             y += 17
-    st_col = AMBER if any(w in status.lower() for w in ("lost", "fail", "refused", "error", "no ")) else DIM
-    text(surf, status, (14, yy + 40), st_col, 13, maxw=L - 22)
-
     # ---- bottom left: controller + fleet ----
-    y0 = yy + 62
+    y0 = yy + 40
     if H - y0 > 70:
         half = (L - 8) // 2
         inner = panel(surf, (8, y0, half - 4, H - y0 - 8), "Controller")
         _controller(surf, inner, sticks)
-        inner = panel(surf, (8 + half + 4, y0, L - half - 12, H - y0 - 8), "Aircraft (Tab to switch)")
+        inner = panel(surf, (8 + half + 4, y0, L - half - 12, H - y0 - 8), "Aircraft (click to fly)")
         y = inner.y
         for i, k in enumerate(order):
-            if y + 16 > inner.bottom:
+            if y + 22 > inner.bottom:
                 break
             m = models[k]
             sel = i == idx
-            text(surf, ("> " if sel else "  ") + m.name, (inner.x, y), CYAN if sel else FG, 13, sel, maxw=inner.w)
-            y += 17
+            row = pygame.Rect(inner.x - 4, y - 2, inner.w + 8, 21)
+            pygame.draw.rect(surf, (30, 60, 80) if sel else (32, 36, 42), row, border_radius=5)
+            text(surf, m.name, (inner.x + 2, y + 1), CYAN if sel else FG, 13, sel, maxw=inner.w - 4)
+            hits.append((row.move(offset), ("model", i)))
+            y += 24
 
     # ---- right: video ----
     vx = L + 8
@@ -190,7 +194,7 @@ def _controller(surf, inner, sticks):
         y += 18
         for ln in ("plug in a gamepad or an RC", "transmitter (USB joystick)", "",
                    "W/S throttle  A/D yaw", "arrows pitch/roll", "Space arm", "Backspace DISARM",
-                   "X cut  1/2/3 mode", "Tab next aircraft"):
+                   "X cut  1/2/3 mode"):
             if y + 14 > inner.bottom:
                 break
             text(surf, ln, (inner.x, y), DIM, 12)

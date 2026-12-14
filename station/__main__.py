@@ -2,14 +2,14 @@
 
 Run from the repo root:   python -m station
                           python -m station --tab rf
-Tabs (click them, or Ctrl+1..5):
-  FLY     cockpit HUD + the aircraft's own video + controller + position
-  VIDEO   every video feed: single view or grid, record, snapshot
-  RF      live interference picture: Wi-Fi/Bluetooth/2.4 GHz (ESP32) and
-          24 MHz-1.77 GHz (RTL-SDR), plus the full graded survey
-  IDENTIFY what is transmitting: Wi-Fi networks, airtime hogs, Bluetooth devices,
-          433/915 MHz sensors (rtl_433) and labelled RTL-SDR peaks
-  DETECT  Remote ID drones, ADS-B aircraft and your own aircraft on one map
+Modules (click them), in the order you'd use them:
+  RF SPECTRUM  what's on the air: Wi-Fi/Bluetooth/2.4 GHz (ESP32) and 24 MHz-1.77 GHz
+               (RTL-SDR). Click a channel or signal to identify it.
+  RF IDENTIFY  what each signal is, and whether you can view it (VIEW button):
+               Wi-Fi networks, airtime users, Bluetooth devices, 433/915 sensors, RTL-SDR signals
+  DETECT       Remote ID drones, ADS-B aircraft and your own aircraft on one map
+  FLY          fly the aircraft picked in its list: gauges, its video, attitude, compass
+  VIDEO        every video feed (click one in the list), record, snapshot
 
 Flying keys work on every tab (Backspace always disarms). On the VIDEO tab,
 Tab / 1-9 / G / R / P / F / H drive the video instead of the aircraft.
@@ -53,12 +53,14 @@ from .rf import RfService, draw_rf
 from .state import UiState, SCALES
 from .ui import BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, PANEL, text, Button, dot, fmt_age
 
-TABS = ["fly", "video", "rf", "identify", "detect"]
-TAB_LABELS = {"fly": "FLY", "video": "VIDEO", "rf": "RF", "identify": "IDENTIFY", "detect": "DETECT"}
+TABS = ["rf", "identify", "detect", "fly", "video"]
+TAB_LABELS = {"rf": "RF SPECTRUM", "identify": "RF IDENTIFY", "detect": "DETECT", "fly": "FLY", "video": "VIDEO"}
+FEED_LIST_W = 250
 BAR_H = 38
 STRIP_H = 24
 BANNER_H = 32
 OFF_COL = (90, 96, 104)
+CYAN_COL = (80, 210, 220)
 LOOP_HZ = 60
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
 VIDEO_KEYS = {pygame.K_TAB, pygame.K_g, pygame.K_r, pygame.K_p, pygame.K_f, pygame.K_h,
@@ -114,7 +116,7 @@ class Station:
         self.mgr = Manager(self.feeds, self.feed_order)
 
         saved_tab = self.state["tab"] if self.state["tab"] in TABS else None
-        self.tab = args.tab or saved_tab or self.cfg.get("start_tab", "fly")
+        self.tab = args.tab or saved_tab or self.cfg.get("start_tab", "rf")
         self.scale = self.state["scale"] if self.state["scale"] in SCALES else 1.0
         self.eff_scale = 1.0          # what's actually used: never squeezes the layout below 1000x600
         self.history = History()
@@ -125,6 +127,7 @@ class Station:
         self.strip_rects = {}
         self.banner_rect = pygame.Rect(0, 0, 0, 0)
         self.alert_box = pygame.Rect(0, 0, 0, 0)
+        self.hits = []                 # (window rect, target) clickable things drawn this frame
         h = self.cfg.get("home")
         self.home = (float(h["lat"]), float(h["lon"])) if h and h.get("lat") is not None else None
 
@@ -171,13 +174,18 @@ class Station:
             return OfflineBackend(reason, model.backend)
 
     def next_model(self):
+        self.select_model((self.mi + 1) % len(self.order))
+
+    def select_model(self, i):
+        if i == self.mi:
+            return
         self.eng.disarm()
         self.backend.send(self.eng.channels_us(), False)
         try:
             self.backend.close()
         except Exception:
             pass
-        self.mi = (self.mi + 1) % len(self.order)
+        self.mi = i
         self.model = self.models[self.order[self.mi]]
         self.eng.set_model(self.model)
         self.eng.armed = False
@@ -260,11 +268,19 @@ class Station:
 
     def click(self, pos):
         if self.show_alerts:
+            for r, a in getattr(self, "alert_rows", []):
+                if r.collidepoint(pos) and a.action:
+                    self.show_alerts = False
+                    self.perform(a.action, a.msg)
+                    return
             if not self.alert_box.collidepoint(pos):
                 self.show_alerts = False
             return
         if self.banner_rect.collidepoint(pos):
+            a = self.alerts.banner()
             self.alerts.dismiss()
+            if a is not None and a.action:
+                self.perform(a.action, a.msg)
             return
         for name, r in self.strip_rects.items():
             if r.collidepoint(pos):
@@ -276,9 +292,16 @@ class Station:
                 return
         if self.tab == "identify" and self.rf:
             msg = self.idv.click(pos, self.state)
+            if isinstance(msg, tuple):
+                self.perform(msg[1])
+                return
             if msg is not None:
                 if msg:
                     self.flash(msg, 4)
+                return
+        for r, target in self.hits:
+            if r.collidepoint(pos):
+                self.click_target(target)
                 return
         on_tab = {"rf": ("sdr_stop" if self.rf and self.rf.sdr is not None else "sdr_start", "rf_reset", "survey"),
                   "identify": ("vendors", "ism_stop" if self.rf and self.rf.ism.running else "ism_start"),
@@ -314,6 +337,52 @@ class Station:
                 b.value = RANGES[(RANGES.index(b.value) + 1) % len(RANGES)]
                 self.state["range_m"] = b.value
             return
+
+    def click_target(self, target):
+        kind, val = target
+        if kind == "channel":
+            self.idv.channel = val
+            self.idv.sel = None
+            self.set_tab("identify")
+        elif kind == "ble":
+            self.idv.channel = None
+            self.idv.open(("ble", val))
+            self.set_tab("identify")
+        elif kind == "peak":
+            self.idv.open(("peak", f"peak:{val['freq_mhz']:.2f}"), val)
+            self.set_tab("identify")
+        elif kind == "model":
+            if self.eng.armed:
+                self.flash("disarm first (Backspace) to change aircraft", 4)
+            else:
+                self.select_model(val)
+        elif kind == "feed":
+            self.vidx, self.grid = val, False
+        elif kind == "grid":
+            self.grid = not self.grid
+
+    def perform(self, action, why=""):
+        """What a VIEW button or an alert click does."""
+        kind, val = action
+        if kind == "video":
+            if val in self.feed_order:
+                self.vidx, self.grid = self.feed_order.index(val), False
+            self.set_tab("video")
+            feed = self.feeds.get(val)
+            self.flash(f"showing {feed.name if feed else val}" + (f" - {why}" if why else ""), 8)
+        elif kind == "detect":
+            self.set_tab("detect")
+        elif kind == "ism" and self.rf:
+            self.rf.start_ism()
+            self.idv.sel = None
+            self.set_tab("identify")
+            self.flash(self.rf.ism.status, 6)
+        elif kind == "identify":
+            self.idv.channel = None
+            self.idv.open(val)
+            self.set_tab("identify")
+        elif kind == "channel":
+            self.click_target(("channel", val))
 
     def set_tab(self, t):
         self.tab = t
@@ -358,9 +427,6 @@ class Station:
             self.click((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
         elif ev.type == pygame.KEYDOWN:
             if ev.mod & pygame.KMOD_CTRL:
-                if pygame.K_1 <= ev.key <= pygame.K_5:
-                    self.set_tab(TABS[ev.key - pygame.K_1])
-                    return True
                 if ev.key == pygame.K_m:
                     self.toggle_sound()
                     return True
@@ -378,6 +444,8 @@ class Station:
                     return True
                 return not self.try_quit()
             action = self.code2action.get(ev.key)
+            if action == "model_next":                   # aircraft are picked with the mouse on FLY
+                action = None
             if action == "disarm":                       # always, on every tab
                 self.do_action("disarm")
                 return True
@@ -413,7 +481,9 @@ class Station:
             nets, talk, ble = current_lists(self.rf, self.state.mine_set())
             snap = self.rf.snapshot()
             self.history.sample(snap, heard_now(nets, talk, ble))
-            self.alerts.check(self.rf.tracker.drones(), nets, ble, snap, self.history, self.state.mine_set())
+            sdr = self.rf.sdr.snapshot() if self.rf.sdr is not None else None
+            self.alerts.check(self.rf.tracker.drones(), nets, ble, snap, self.history, self.state.mine_set(),
+                              peaks=(sdr or {}).get("peaks") or [])
         self.state["grid"] = self.grid
         self.state["video_index"] = self.vidx
         self.state["overlay"] = self.overlay
@@ -438,21 +508,17 @@ class Station:
         self.tab_rects = {}
         for i, t in enumerate(TABS):
             label = f"{TAB_LABELS[t]}"
-            w = 128
+            w = 150
             r = pygame.Rect(x, 5, w, BAR_H - 10)
             sel = t == self.tab
             pygame.draw.rect(screen, BLUE if sel else BG, r, border_radius=6)
-            text(screen, label, (r.x + 10, r.y + 6), FG if sel else DIM, 15, True)
-            text(screen, f"Ctrl{i + 1}", (r.right - 7, r.y + 9), FG if sel else OFF_COL, 11, right=True)
+            text(screen, label, (r.centerx, r.y + 6), FG if sel else DIM, 15, True, center=True)
             self.tab_rects[t] = r
             x += w + 6
         armed = self.eng.armed
         tag = "ARMED" if armed else "disarmed"
-        x = W - 10
-        x -= text(screen, tag, (x, 9), RED if armed else DIM, 17, True, right=True) + 14
-        status = self.backend.status + ("" if ok else "  [SEND FAIL]")
-        text(screen, f"{self.model.name}  |  {status}", (x, 11), AMBER if not ok else FG, 13, right=True,
-             maxw=x - 8 - (8 + 134 * len(TABS)))
+        # armed state stays visible on every module: the flying keys work everywhere
+        text(screen, tag, (W - 10, 9), RED if armed else DIM, 17, True, right=True)
 
     def statuses(self, ok):
         """(name, label, colour) for the strip at the bottom."""
@@ -529,6 +595,30 @@ class Station:
             pygame.draw.rect(screen, (10, 30, 18), (mx - 6, y + 1, rx - mx, STRIP_H - 1))
             text(screen, msg, (mx, y + 5), GREEN, 13, maxw=rx - mx - 12)
 
+    def draw_feed_list(self, body, off):
+        """VIDEO module: every feed, click to watch it."""
+        H = body.get_height()
+        pygame.draw.rect(body, PANEL, (0, 0, FEED_LIST_W - 4, H))
+        text(body, "Video feeds (click)", (12, 10), DIM, 14, True)
+        y = 36
+        for i, k in enumerate(self.feed_order):
+            if y + 26 > H - 44:
+                break
+            f = self.feeds[k]
+            src = self.mgr.sources.get(k)
+            sel = i == self.vidx and not self.grid
+            r = pygame.Rect(8, y, FEED_LIST_W - 20, 24)
+            pygame.draw.rect(body, (30, 60, 80) if sel else (32, 36, 42), r, border_radius=5)
+            live = src is not None and src.status == "live"
+            dot(body, (r.x + 10, r.centery), GREEN if live else (AMBER if src else OFF_COL), 4)
+            text(body, f.name, (r.x + 20, r.y + 4), CYAN_COL if sel else FG, 12, sel, maxw=r.w - 24)
+            self.hits.append((r.move(off), ("feed", i)))
+            y += 28
+        r = pygame.Rect(8, H - 38, FEED_LIST_W - 20, 28)
+        pygame.draw.rect(body, BLUE if self.grid else GRID, r, border_radius=6)
+        text(body, "All feeds (grid)", (r.centerx, r.y + 6), FG, 13, True, center=True)
+        self.hits.append((r.move(off), ("grid", None)))
+
     def draw_banner(self, screen, y):
         a = self.alerts.banner()
         if not a:
@@ -539,10 +629,12 @@ class Station:
         r = pygame.Rect(0, y, W, BANNER_H)
         pygame.draw.rect(screen, tuple(c // 4 for c in col), r)
         pygame.draw.rect(screen, col, (0, y, 6, BANNER_H))
-        text(screen, {"drone": "DRONE", "tracker": "TRACKER", "busy": "INTERFERENCE"}.get(a.level, "ALERT"),
+        text(screen, {"drone": "DRONE", "tracker": "TRACKER", "busy": "INTERFERENCE",
+                      "video": "VIDEO SIGNAL"}.get(a.level, "ALERT"),
              (16, y + 7), col, 15, True)
         text(screen, a.msg, (150, y + 8), FG, 14, maxw=W - 330)
-        text(screen, "click to dismiss", (W - 12, y + 9), DIM, 12, right=True)
+        text(screen, "click to view" if a.action else "click to dismiss", (W - 12, y + 9),
+             FG if a.action else DIM, 12, a.action is not None, right=True)
         self.banner_rect = r
         return BANNER_H
 
@@ -557,9 +649,11 @@ class Station:
         pygame.draw.rect(screen, BLUE, box, 1, border_radius=10)
         self.alert_box = box
         text(screen, "Alerts this session", (box.x + 18, box.y + 14), FG, 18, True)
-        text(screen, "Esc or click outside to close", (box.right - 18, box.y + 18), DIM, 12, right=True)
+        text(screen, "click an alert to view it  -  Esc or click outside to close", (box.right - 18, box.y + 18),
+             DIM, 12, right=True)
         y = box.y + 48
         now = time.time()
+        self.alert_rows = []
         if not self.alerts.log:
             text(screen, "None yet. Drones, trackers that stay close and busy channels show up here.",
                  (box.x + 18, y), DIM, 13)
@@ -569,7 +663,10 @@ class Station:
             col = LEVEL_COL.get(a.level, AMBER)
             dot(screen, (box.x + 24, y + 8), col)
             text(screen, f"{fmt_age(now - a.t)} ago", (box.x + 36, y), DIM, 12)
-            text(screen, a.msg, (box.x + 130, y), FG, 13, maxw=bw - 150)
+            text(screen, a.msg, (box.x + 130, y), FG, 13, maxw=bw - 150 - (50 if a.action else 0))
+            if a.action:
+                text(screen, "view >", (box.right - 18, y), CYAN_COL, 12, True, right=True)
+                self.alert_rows.append((pygame.Rect(box.x + 10, y - 2, bw - 20, 20), a))
             y += 21
 
     def draw(self, screen, ok):
@@ -581,21 +678,25 @@ class Station:
         body = screen.subsurface((0, top, W, H - top - STRIP_H))
         body.fill(BG)
         off = (0, top)
+        self.hits = []
         if self.tab == "fly":
             k = self.model.key
             draw_fly(body, self.eng, self.model, self.backend.read_telemetry(), self.backend.status, "",
-                     self.feeds.get(k), self.mgr.sources.get(k), self.sticks, self.models, self.order, self.mi)
+                     self.feeds.get(k), self.mgr.sources.get(k), self.sticks, self.models, self.order, self.mi,
+                     self.hits, off)
         elif self.tab == "video":
+            self.draw_feed_list(body, off)
+            vbody = body.subsurface((FEED_LIST_W, 0, body.get_width() - FEED_LIST_W, body.get_height()))
             if self.grid:
-                view.draw_grid(body, [(self.feeds[k], self.mgr.sources.get(k)) for k in self.feed_order],
+                view.draw_grid(vbody, [(self.feeds[k], self.mgr.sources.get(k)) for k in self.feed_order],
                                self.vidx, self.overlay, "")
             else:
                 k = self.feed_order[self.vidx]
-                view.draw_single(body, self.feeds[k], self.mgr.sources.get(k), self.vidx, len(self.feed_order),
+                view.draw_single(vbody, self.feeds[k], self.mgr.sources.get(k), self.vidx, len(self.feed_order),
                                  self.overlay, "")
         elif self.tab == "rf":
             if self.rf:
-                draw_rf(body, self.rf, self.buttons, off, self.history)
+                draw_rf(body, self.rf, self.buttons, off, self.history, self.hits)
             else:
                 text(body, "RF scanner disabled in station/config/station.yaml", (20, 20), DIM, 15)
         elif self.tab == "identify":
@@ -733,7 +834,7 @@ def main(argv=None):
                 win.fill(BG)
                 text(win, "Display error - the details are in logs/station.log. Flying keys still work;",
                      (20, 20), RED, 16, True)
-                text(win, "Backspace disarms. Switch tabs (Ctrl+1..5) to carry on.", (20, 44), FG, 15)
+                text(win, "Backspace disarms. Click another module to carry on.", (20, 44), FG, 15)
             pygame.display.flip()
             clock.tick(LOOP_HZ)
             n += 1

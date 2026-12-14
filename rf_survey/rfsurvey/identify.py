@@ -293,6 +293,8 @@ class DeviceBook:
     def feed_ble(self, mac: str, rssi: int, company: Optional[int], mtype: Optional[int], svcs: list[int],
                  name: str, now=None) -> None:
         now = time.time() if now is None else now
+        if not -127 <= rssi <= 0:          # a corrupted serial line, not a real reading
+            return
         with self.lock:
             d = self.ble.setdefault(mac, {"mac": mac})
             d.update(rssi=rssi, last_seen=now)

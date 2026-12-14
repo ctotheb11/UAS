@@ -2,13 +2,32 @@
 
 One window that combines everything in this repo:
 
-| Tab | What it does | Built from |
+| Module | What it does | Built from |
 |---|---|---|
-| **FLY** | Fly any aircraft in the fleet: HUD, the aircraft's own video beside it, controller, GPS/telemetry | `cockpit/` |
-| **VIDEO** | Every video feed, single or grid, record (`R`) and snapshot (`P`) | `receiver/` |
-| **RF** | Live interference picture: Wi-Fi busy time per channel, Bluetooth load, 2.4 GHz spectrum (ESP32 + CC2500), wide sweep 24 MHz-1.77 GHz (RTL-SDR); one click to the full graded survey | `rf_survey/` |
-| **IDENTIFY** | What is transmitting: Wi-Fi networks (and which are drones), the devices using up each channel's airtime, Bluetooth devices by type (phones, trackers, headphones, PCs...), 433/915 MHz sensors decoded by rtl_433, and RTL-SDR peaks labelled with what they probably are | `rf_survey/` + `station/` |
+| **RF SPECTRUM** | What's on the air: Wi-Fi busy time per channel, Bluetooth load, 2.4 GHz spectrum (ESP32 + CC2500), wide sweep 24 MHz-1.77 GHz (RTL-SDR), and what each receiver covers; one click to the full graded survey. **Click a channel, Bluetooth device or signal** to identify it | `rf_survey/` |
+| **RF IDENTIFY** | What each signal is and **whether you can view it**: Wi-Fi networks (and which are drones), who's using each channel's airtime, Bluetooth devices by type, 433/915 MHz sensors (rtl_433), RTL-SDR signals. Viewable signals get a **VIEW** button | `rf_survey/` + `station/` |
 | **DETECT** | Everything flying nearby on one offline map: drones broadcasting Remote ID (ID, position, height, speed, pilot location), manned aircraft from ADS-B, and your own aircraft | `rf_survey/` + `station/` |
+| **FLY** | Fly the aircraft you click in its list: gauges, the aircraft's own video beside it, attitude, compass, telemetry | `cockpit/` |
+| **VIDEO** | Every video feed: click one in the list (or All feeds), record (`R`), snapshot (`P`) | `receiver/` |
+
+### The workflow: see it, identify it, view it
+
+1. **RF SPECTRUM** shows what's transmitting. Click a Wi-Fi channel, a Bluetooth
+   device, or a signal in the RTL-SDR sweep (its list or the plot).
+2. **RF IDENTIFY** opens on it: what it probably is, and **can I view it?**
+   - **VIEW VIDEO**: analog FPV video (unencrypted). Tune an analog receiver
+     to the frequency shown, plug its USB video out into the PC, click VIEW:
+     the VIDEO module opens on the *Analog receiver* feed. Your own Wi-Fi
+     drones (marked as yours) open their camera feed.
+   - **OPEN MAP**: drones broadcasting Remote ID, and ADS-B aircraft: their
+     positions are public, shown on DETECT.
+   - **DECODE**: 433/915 MHz sensors and remotes: the rtl_433 decoder names
+     them with their readings.
+   - **No**: encrypted links (Wi-Fi data, cellular, DJI/ELRS control links),
+     and someone else's drone Wi-Fi: it carries the video to its pilot, and
+     joining it without permission isn't allowed. These are identified only.
+3. When a viewable signal appears (a video transmitter, a Remote ID drone) you
+   get an **alert**; click it to go straight there.
 
 ## Start it
 
@@ -16,7 +35,7 @@ Double-click **UAS Ground Station** on the desktop (or `UAS Ground Station.bat`
 in the repo). The first run on a new PC sets itself up (needs internet once).
 From a terminal: `python -m station` (`--tab rf` to open on a tab).
 
-Switch tabs by clicking them or with **Ctrl+1..5**.
+Switch modules by clicking them along the top: **RF SPECTRUM → RF IDENTIFY → DETECT → FLY → VIDEO**.
 
 ### On every tab
 
@@ -53,10 +72,9 @@ won't quit while armed unless you ask twice within 3 s.
 | `X` | throttle cut |
 | `1` `2` `3` | flight mode channel low/mid/high |
 | `F1` / `F2` | ELRS band 2.4 / 900 |
-| `Tab` | next aircraft (disarms first) |
 
-On the VIDEO tab, `Tab`, `1`-`9`, `G`, `R`, `P`, `F`, `H` control the video
-instead; everything else still flies.
+Pick the aircraft by clicking it in FLY's aircraft list (disarm first). On VIDEO,
+`Tab`, `1`-`9`, `G`, `R`, `P`, `F`, `H` also control the video; everything else still flies.
 
 The FLY tab shows big stick gauges and the channels the aircraft uses, the
 aircraft's own video, an **attitude indicator** and a **compass**. Attitude comes
@@ -104,7 +122,7 @@ receivers and HDMI capture dongles are cameras: `device: 0` is the first one.
 Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 `mjpeg_test` feed.
 
-## RF tab
+## RF SPECTRUM
 
 - Each Wi-Fi channel's bar has a small chart under it: its busy % over the
   last 10 minutes, so you can see whether moving an antenna helped.
@@ -120,7 +138,7 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
   browser, saved HTML report). The tab hands its hardware over and picks it
   back up when the survey window closes.
 
-## IDENTIFY tab
+## RF IDENTIFY
 
 Everything here comes from what devices broadcast openly (network names,
 manufacturer codes, service types) or from where a signal sits in the band

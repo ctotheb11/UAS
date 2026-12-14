@@ -4,7 +4,7 @@
 # or press "Home = my aircraft" on the Detect tab while your aircraft has GPS.
 home: null
 
-start_tab: fly                # fly | video | rf | detect
+start_tab: rf                 # rf | identify | detect | fly | video
 
 scanner:
   port: null                  # ESP32 RF scanner COM port; null = find it automatically

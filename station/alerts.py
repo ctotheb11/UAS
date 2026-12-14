@@ -19,12 +19,12 @@ TRACKER_S = 600.0
 BUSY_RED, BUSY_CALM = 60.0, 30.0
 BANNER_S = 10.0
 
-LEVEL_COL = {"drone": (80, 210, 220), "tracker": (235, 180, 60), "busy": (230, 80, 80)}
+LEVEL_COL = {"drone": (80, 210, 220), "tracker": (235, 180, 60), "busy": (230, 80, 80), "video": (60, 200, 120)}
 
 
 class Alert:
-    def __init__(self, level, msg, key, t):
-        self.level, self.msg, self.key, self.t = level, msg, key, t
+    def __init__(self, level, msg, key, t, action=None):
+        self.level, self.msg, self.key, self.t, self.action = level, msg, key, t, action
 
 
 class Alerts:
@@ -38,8 +38,15 @@ class Alerts:
         self._tones = None
 
     # -- rules -------------------------------------------------------------
-    def check(self, drones, networks, ble, snap, history, mine: set[str], now: float | None = None):
+    def check(self, drones, networks, ble, snap, history, mine: set[str], now: float | None = None, peaks=()):
+        from . import viewable
         now = time.time() if now is None else now
+        for p in peaks:                        # signals you can actually watch (analog video...)
+            v = viewable.for_peak(p["freq_mhz"], p.get("width_mhz", 0))
+            if v.alert and v.can:
+                self._once("video", f"peak:{round(p['freq_mhz'] / 10) * 10}",
+                           f"Video transmitter on {p['freq_mhz']:.0f} MHz - analog, viewable with a receiver tuned "
+                           "there", now, v.action)
         for d in drones:
             key = f"rid:{d.get('uas_id') or d['mac']}"
             if f"ble:{d['mac']}" in mine or key in mine:
@@ -47,12 +54,13 @@ class Alerts:
             ident = d.get("uas_id") or d["mac"]
             h = d.get("height_m")
             where = f", {h:.0f} m up" if h is not None else ""
-            self._once("drone", key, f"Drone broadcasting Remote ID: {ident}{where}", now)
+            self._once("drone", key, f"Drone broadcasting Remote ID: {ident}{where} - see it on the map", now,
+                       ("detect", None))
         for n in networks:
             if n["kind"] == "drone" and not n.get("mine"):
                 self._once("drone", f"wifi:{n['ssid']}",
                            f"Drone Wi-Fi network: \"{n['ssid']}\" ({n['what']}), ch {n['channel']}, "
-                           f"{n['rssi']} dBm", now)
+                           f"{n['rssi']} dBm", now, ("identify", ("wifi", n.get("key", f"wifi:{n['ssid']}"))))
         long_trackers = [d for d in ble if d["kind"] == "tracker" and not d.get("mine")
                          and d["rssi"] >= TRACKER_RSSI and history.present_for(f"ble:{d['mac']}", now) >= TRACKER_S]
         fresh = [d for d in long_trackers if f"trk:{d['mac']}" not in self.seen]
@@ -60,11 +68,12 @@ class Alerts:
             for d in fresh:
                 self.seen.add(f"trk:{d['mac']}")
             self._add("tracker", "trk:many",
-                      f"{len(fresh)} Bluetooth trackers have stayed close for 10+ min (see IDENTIFY)", now)
+                      f"{len(fresh)} Bluetooth trackers have stayed close for 10+ min (see RF IDENTIFY)", now)
         else:
             for d in fresh:
                 self._once("tracker", f"trk:{d['mac']}",
-                           f"Tracker close by for 10+ min: {d['what']}, {d['rssi']} dBm (see IDENTIFY)", now)
+                           f"Tracker close by for 10+ min: {d['what']}, {d['rssi']} dBm", now,
+                           ("identify", ("ble", f"ble:{d['mac']}")))
         wifi = (snap or {}).get("wifi")
         for c in (wifi["channels"] if wifi else []):
             pct, ch = c["busy_pct"], c["channel"]
@@ -72,17 +81,18 @@ class Alerts:
                 continue
             if pct >= BUSY_RED and ch not in self.channel_hot:
                 self.channel_hot.add(ch)
-                self._add("busy", f"busy:{ch}", f"Wi-Fi channel {ch} is {pct:.0f}% busy (interference)", now)
+                self._add("busy", f"busy:{ch}", f"Wi-Fi channel {ch} is {pct:.0f}% busy (interference) - who's on it?",
+                          now, ("channel", ch))
             elif pct < BUSY_CALM:
                 self.channel_hot.discard(ch)
 
-    def _once(self, level, key, msg, now):
+    def _once(self, level, key, msg, now, action=None):
         if key not in self.seen:
             self.seen.add(key)
-            self._add(level, key, msg, now)
+            self._add(level, key, msg, now, action)
 
-    def _add(self, level, key, msg, now):
-        self.log.append(Alert(level, msg, key, now))
+    def _add(self, level, key, msg, now, action=None):
+        self.log.append(Alert(level, msg, key, now, action))
         self.unread += 1
         self.beep(level)
 
@@ -137,6 +147,7 @@ class Alerts:
                         a = np.repeat(a[:, None], chans, axis=1)
                     return pygame.sndarray.make_sound(np.ascontiguousarray(a))
                 self._tones = {"drone": tone([(1320, 120), (0, 70), (1320, 120), (0, 70), (1760, 180)]),
+                               "video": tone([(990, 120), (0, 60), (1320, 200)]),
                                "tracker": tone([(880, 160), (0, 80), (660, 220)]),
                                "busy": tone([(520, 220)])}
             except Exception:

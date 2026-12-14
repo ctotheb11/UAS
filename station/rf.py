@@ -229,7 +229,15 @@ def _spectrum(surf, rect, series, lo, hi, x0_mhz, step_mhz, colors, marks=()):
             text(surf, label, (x + 3, r.y + 2), PURPLE, 11)
 
 
-def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None):
+def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None, hits=None):
+    """hits (optional list) collects (window rect, target) for clicks: ("channel", ch), ("ble", key),
+    ("peak", peak dict)."""
+    hits = [] if hits is None else hits
+    ox, oy = offset
+
+    def hit(rect, target):
+        hits.append((pygame.Rect(rect).move(ox, oy), target))
+
     W, H = surf.get_size()
     snap = svc.snapshot()
 
@@ -253,7 +261,7 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None):
     # --- Wi-Fi channels ---
     wifi = snap.get("wifi")
     inner = panel(surf, (8, top, W * 60 // 100 - 12, h1 - 8), "Wi-Fi channels - % of time busy (ESP32)",
-                  f"last {WINDOW_S:.0f} s")
+                  f"click a channel: who's on it   last {WINDOW_S:.0f} s")
     if wifi:
         chans = wifi["channels"]
         bw = inner.w // len(chans)
@@ -272,6 +280,7 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None):
                 text(surf, f"BT{lane_of[c['channel']]}", (bx + (bw - 8) // 2, base + 17), PURPLE, 11, center=True)
             if c["remote_id_frames"]:
                 pygame.draw.circle(surf, CYAN, (bx + (bw - 8) // 2, base - bh - 6), 4)
+            hit((bx, inner.y, bw - 8, base - inner.y + 30), ("channel", c["channel"]))
             if spark_h:
                 sr = pygame.Rect(bx, base + 32, bw - 8, spark_h)
                 pygame.draw.rect(surf, (22, 24, 28), sr)
@@ -296,11 +305,12 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None):
         text(surf, f"{ble['devices']} devices  {ble['strong']} strong  {ble['remote_id']} Remote ID",
              (inner.x, y + 26), FG, 13)
         y += 50
-        text(surf, "loudest talkers        dBm   per s", (inner.x, y), DIM, 12)
+        text(surf, "loudest talkers (click one)  dBm  per s", (inner.x, y), DIM, 12)
         y += 16
         for d in ble["top"]:
             if y > inner.bottom - 14:
                 break
+            hit((inner.x, y, inner.w, 15), ("ble", f"ble:{d['address']}"))
             col = CYAN if d["remote_id"] else FG
             text(surf, f"{d['address']}  {d['rssi_max']:>4}  {d['per_s']:>5.1f}" + ("  RID" if d["remote_id"] else ""),
                  (inner.x, y), col, 12)
@@ -331,18 +341,24 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None):
         vals = [v for v in sp["max"] if v is not None]
         lo, hi = (min(vals) - 3, max(vals) + 3) if vals else (-40, 20)
         plot = pygame.Rect(inner.x, inner.y, inner.w * 62 // 100, inner.h - 14)
+        for p in s["peaks"]:                       # clicking the plot picks the nearest signal
+            x = plot.x + int((p["freq_mhz"] - sp["start_mhz"]) / (sp["step_mhz"] * max(1, len(sp["max"]) - 1))
+                             * plot.w)
+            hit((x - 8, plot.y, 16, plot.h), ("peak", p))
         _spectrum(surf, plot, [sp["max"], sp["avg"]], lo, hi, sp["start_mhz"], sp["step_mhz"], [AMBER, BLUE],
                   marks=[(433, "433"), (915, "900"), (1090, "ADS-B"), (1280, "1.2G vid"), (1575, "GPS")])
         text(surf, f"{sp['start_mhz']:.0f}", (plot.x, plot.bottom + 1), DIM, 11)
         text(surf, "1766 MHz", (plot.right, plot.bottom + 1), DIM, 11, right=True)
         px = plot.right + 10
         y = inner.y
-        text(surf, f"floor {s['floor_db']} dB  sweeps {s['sweeps']}", (px, y), DIM, 12)
+        text(surf, f"click a signal: what it is   floor {s['floor_db']} dB  sweeps {s['sweeps']}", (px, y), DIM, 12,
+             maxw=inner.right - px)
         y += 16
         for p in s["peaks"]:
             if y > inner.bottom - 14:
                 break
             col = RED if p["above_floor_db"] >= 30 else AMBER
+            hit((px, y, inner.right - px, 15), ("peak", p))
             text(surf, f"{p['freq_mhz']:8.2f} +{p['above_floor_db']:.0f}dB "
                        f"{identify_peak(p['freq_mhz'], p.get('width_mhz', 0))}", (px, y), col, 12,
                  maxw=inner.right - px)

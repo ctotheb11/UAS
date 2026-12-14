@@ -371,3 +371,29 @@ def test_failed_aircraft_link_never_crashes():
     assert off.read_telemetry() == {} and off.status.startswith("not connected")
     mav = make_backend("mavlink", connection="udpin:0.0.0.0:14550")
     assert mav.read_telemetry() == {}                 # before connect() too
+
+
+def test_can_i_view_it():
+    from station import viewable
+    v = viewable.for_peak(1280.0, 8.0)
+    assert v.can and v.action == ("video", viewable.ANALOG_FEED) and v.badge == "VIEW VIDEO"
+    assert viewable.for_peak(1090.0).action == ("detect", None)
+    assert viewable.for_peak(433.92, 0.1).action == ("ism", None)
+    assert not viewable.for_peak(915.0, 6.0).can                 # hopping control link
+    assert not viewable.for_peak(740.0, 10.0).can                # cellular
+    drone = {"ssid": "TELLO-5A1B2C", "kind": "drone", "mine": False}
+    assert not viewable.for_network(drone).can                   # someone else's drone Wi-Fi: identify only
+    assert viewable.for_network(dict(drone, mine=True)).action == ("video", "tello")
+    assert viewable.for_ble({"kind": "drone"}).action == ("detect", None)
+
+
+def test_video_signal_alert_has_view_action():
+    from station.alerts import Alerts
+    from station.history import History
+    a = Alerts()
+    a.sound = False
+    peaks = [{"freq_mhz": 1280.2, "width_mhz": 8.0, "above_floor_db": 25}, {"freq_mhz": 98.1, "width_mhz": 0.2}]
+    a.check([], [], [], None, History(), set(), peaks=peaks)
+    assert [x.level for x in a.log] == ["video"] and a.log[0].action == ("video", "analog58")
+    a.check([], [], [], None, History(), set(), peaks=peaks)
+    assert len(a.log) == 1

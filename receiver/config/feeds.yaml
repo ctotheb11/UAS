@@ -23,13 +23,13 @@ feeds:
     notes: "Run: python tools/send_test_stream.py   -- proves decode/display end to end."
 
   analog58:
-    name: "Analog 5.8 GHz (USB UVC receiver)"
+    name: "Analog receiver (USB video capture)"
     source: uvc
     # ls /dev/video*  and  v4l2-ctl --list-formats-ext -d /dev/video0  to pick these.
     # Most OTG receivers give 720x480 (NTSC) or 720x576 (PAL); MJPEG is lowest latency.
     # Windows: device is the camera number (0 = first). Linux: /dev/video0.
     opts: {device: 0, size: 720x480, fps: 30, input_format: mjpeg}
-    notes: "Also used for any HDMI->USB capture dongle (goggles HDMI out, DVR out)."
+    notes: "Any analog FPV receiver (5.8 / 2.4 / 1.2 GHz) with USB video out, or an HDMI->USB capture dongle."
 
   skyrider:
     name: "Sky Rider Eagle 3 Pro (Wi-Fi)"
