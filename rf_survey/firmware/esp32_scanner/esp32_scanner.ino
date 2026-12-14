@@ -25,6 +25,9 @@
 //   D,<mac>,<rssi max>,<count>,<remote id 0/1>           a device heard in that window
 //   RM,<W|B>,<mac>,<rssi>,<50 hex chars>                 one Remote ID message (ASTM F3411,
 //                                                        25 bytes), each type once per round
+//   AP,<bssid>,<ch>,<rssi>,<secured 0/1>,<ssid hex>          a Wi-Fi network heard on that channel
+//   WT,<mac>,<ch>,<frames>,<airtime us>,<rssi>             a top-5 airtime user on that channel
+//   DI,<mac>,<rssi>,<company|->,<mfg type|->,<uuid;uuid>,<name hex>   Bluetooth device identity
 //   ERR,<message>
 
 #include <SPI.h>
@@ -32,7 +35,7 @@
 #include <esp_wifi.h>
 #include <BLE.h>  // arduino-esp32 core 4.x Bluetooth library
 
-static const char *FW_VERSION = "2.2";
+static const char *FW_VERSION = "2.3";
 static const uint32_t BAUD = 460800;
 static const uint32_t DWELL_MS = 200;       // time listening on each Wi-Fi channel
 static const uint32_t BLE_WINDOW_S = 2;     // Bluetooth listening window after each Wi-Fi round
@@ -182,6 +185,15 @@ static ChanStats cur;
 static const int MAC_SLOTS = 128;
 static uint32_t macTable[MAC_SLOTS];
 static uint16_t macCount;
+// Who is using each channel, and which networks are on it (reset per channel visit).
+struct Talker { uint8_t mac[6]; uint32_t frames, air; int8_t rssi; };
+static const int TALK_SLOTS = 48;
+static Talker talkers[TALK_SLOTS];
+static int talkCount;
+struct ApInfo { uint8_t bssid[6]; int8_t rssi; uint8_t priv; uint8_t ssidLen; uint8_t ssid[32]; };
+static const int AP_SLOTS = 24;
+static ApInfo aps[AP_SLOTS];
+static int apCount;
 static const int RID_SLOTS = 8;
 static uint8_t ridMac[RID_SLOTS][6];
 static int8_t ridRssi[RID_SLOTS];
@@ -297,6 +309,15 @@ static void onWifiPacket(void *buf, wifi_promiscuous_pkt_type_t type) {
     storeRidPayload(f + 10, 'W', c.rssi, ie + 5, ieEnd - ridAt - 5);
   }
   bool hasTa = type != WIFI_PKT_CTRL && len >= 16;
+  // network name from beacons / probe responses: body = timestamp(8) interval(2) capability(2) IEs
+  bool isAp = type == WIFI_PKT_MGMT && (sub == 8 || sub == 5) && len >= 38;
+  uint8_t ssidLen = 0, priv = 0;
+  const uint8_t *ssid = nullptr;
+  if (isAp) {
+    const uint8_t *body = f + 24;
+    priv = (body[10] >> 4) & 1;
+    if (body[12] == 0 && body[13] <= 32 && 38 + body[13] <= len) { ssidLen = body[13]; ssid = body + 14; }
+  }
   uint32_t h = 0;
   if (hasTa) {
     h = 2166136261u;
@@ -318,6 +339,30 @@ static void onWifiPacket(void *buf, wifi_promiscuous_pkt_type_t type) {
       if (macTable[slot] == 0) { macTable[slot] = h; macCount++; break; }
     }
   }
+  if (hasTa) {
+    int k = 0;
+    for (; k < talkCount; k++) if (memcmp(talkers[k].mac, f + 10, 6) == 0) break;
+    if (k == talkCount && talkCount < TALK_SLOTS) {
+      memcpy(talkers[k].mac, f + 10, 6);
+      talkers[k].frames = 0; talkers[k].air = 0; talkers[k].rssi = c.rssi;
+      talkCount++;
+    }
+    if (k < talkCount) {
+      talkers[k].frames++;
+      talkers[k].air += air;
+      if (c.rssi > talkers[k].rssi) talkers[k].rssi = c.rssi;
+    }
+  }
+  if (isAp) {
+    int k = 0;
+    for (; k < apCount; k++) if (memcmp(aps[k].bssid, f + 16, 6) == 0) break;
+    if (k == apCount && apCount < AP_SLOTS) {
+      memcpy(aps[k].bssid, f + 16, 6);
+      aps[k].rssi = c.rssi; aps[k].priv = priv; aps[k].ssidLen = ssidLen;
+      if (ssidLen) memcpy(aps[k].ssid, ssid, ssidLen);
+      apCount++;
+    } else if (k < apCount && c.rssi > aps[k].rssi) aps[k].rssi = c.rssi;
+  }
   if (rid) {
     cur.rid++;
     int k = 0;
@@ -335,6 +380,8 @@ static void resetChannelStats() {
   memset(macTable, 0, sizeof macTable);
   macCount = 0;
   ridCount = 0;
+  talkCount = 0;
+  apCount = 0;
   portEXIT_CRITICAL(&wifiMux);
 }
 
@@ -349,12 +396,17 @@ static void listenOnChannel(int ch) {
   uint8_t nRid;
   uint8_t macs[RID_SLOTS][6];
   int8_t rssis[RID_SLOTS];
+  static Talker *tk = (Talker *)malloc(sizeof(Talker) * TALK_SLOTS);   // allocated once, at the first channel
+  static ApInfo *ap = (ApInfo *)malloc(sizeof(ApInfo) * AP_SLOTS);
   portENTER_CRITICAL(&wifiMux);
   s = cur;
   transmitters = macCount;
   nRid = ridCount;
   memcpy(macs, ridMac, sizeof macs);
   memcpy(rssis, ridRssi, sizeof rssis);
+  int nTk = tk ? talkCount : 0, nAp = ap ? apCount : 0;
+  if (nTk) memcpy(tk, talkers, sizeof(Talker) * nTk);
+  if (nAp) memcpy(ap, aps, sizeof(ApInfo) * nAp);
   portEXIT_CRITICAL(&wifiMux);
   uint32_t dwell = millis() - t0;
 
@@ -364,6 +416,25 @@ static void listenOnChannel(int ch) {
            (unsigned long)s.frames, (unsigned long)s.mgmt, (unsigned long)s.data, (unsigned long)s.ctrl,
            (unsigned long)s.airtime_us, s.rssi_max, avg, transmitters, (unsigned long)s.rid);
   emit(line);
+  for (int n = 0; n < 5; n++) {               // top airtime users, biggest first
+    int best = -1;
+    for (int k = 0; k < nTk; k++)
+      if (tk[k].air > 0 && (best < 0 || tk[k].air > tk[best].air)) best = k;
+    if (best < 0) break;
+    const Talker &t = tk[best];
+    snprintf(line, sizeof line, "WT,%02X:%02X:%02X:%02X:%02X:%02X,%d,%lu,%lu,%d", t.mac[0], t.mac[1], t.mac[2],
+             t.mac[3], t.mac[4], t.mac[5], ch, (unsigned long)t.frames, (unsigned long)t.air, t.rssi);
+    emit(line);
+    tk[best].air = 0;
+  }
+  for (int k = 0; k < nAp; k++) {
+    const ApInfo &a = ap[k];
+    int len = snprintf(line, sizeof line, "AP,%02X:%02X:%02X:%02X:%02X:%02X,%d,%d,%d,", a.bssid[0], a.bssid[1],
+                       a.bssid[2], a.bssid[3], a.bssid[4], a.bssid[5], ch, a.rssi, a.priv);
+    for (int b = 0; b < a.ssidLen && len < (int)sizeof line - 3; b++)
+      len += snprintf(line + len, sizeof line - len, "%02X", a.ssid[b]);
+    emit(line);
+  }
   for (int k = 0; k < nRid; k++) {
     snprintf(line, sizeof line, "RW,%02X:%02X:%02X:%02X:%02X:%02X,%d,%d", macs[k][0], macs[k][1], macs[k][2],
              macs[k][3], macs[k][4], macs[k][5], ch, rssis[k]);
@@ -379,8 +450,14 @@ struct BleDev {
   int8_t rssi_max;
   uint16_t count;
   bool rid;
+  // identity, from the advertisement itself
+  char name[17];
+  uint16_t company;   // Bluetooth SIG company id from manufacturer data, 0xFFFF = none
+  int16_t mfgType;    // first byte after the company id, -1 = none
+  uint16_t svc[3];    // 16-bit service UUIDs (listed or service data)
+  uint8_t nsvc;
 };
-static const int BLE_SLOTS = 256;
+static const int BLE_SLOTS = 192;
 static BleDev bleDevs[BLE_SLOTS];
 static int bleDevCount;
 static uint32_t bleAdvTotal;
@@ -411,6 +488,24 @@ static void onAdvertisement(const BLEAdvertisedDevice &dev) {
     if (rid && payload[ridAt] >= 5 && payload[ridAt + 4] == 0x0D)
       storeRidPayload(mac, 'B', rssi, payload + ridAt + 6, payload[ridAt] - 5);
 
+    char name[17] = {0};
+    uint16_t company = 0xFFFF, svc[3];
+    int16_t mfgType = -1;
+    int nsvc = 0;
+    size_t n = dev.getPayloadLength();
+    for (size_t i = 0; i + 1 < n;) {
+      uint8_t l = payload[i];
+      if (l == 0 || i + 1 + l > n) break;
+      uint8_t t = payload[i + 1];
+      const uint8_t *d = payload + i + 2;
+      int dl = l - 1;
+      if ((t == 0x09 || t == 0x08) && !name[0]) memcpy(name, d, dl < 16 ? dl : 16);
+      else if (t == 0xFF && dl >= 2) { company = d[0] | (d[1] << 8); if (dl >= 3) mfgType = d[2]; }
+      else if (t == 0x02 || t == 0x03) { for (int j = 0; j + 1 < dl && nsvc < 3; j += 2) svc[nsvc++] = d[j] | (d[j + 1] << 8); }
+      else if (t == 0x16 && dl >= 2 && nsvc < 3) svc[nsvc++] = d[0] | (d[1] << 8);
+      i += 1 + l;
+    }
+
     portENTER_CRITICAL(&bleMux);
     bleAdvTotal++;
     int k = 0;
@@ -420,12 +515,24 @@ static void onAdvertisement(const BLEAdvertisedDevice &dev) {
       bleDevs[k].rssi_max = rssi;
       bleDevs[k].count = 0;
       bleDevs[k].rid = false;
+      bleDevs[k].name[0] = 0;
+      bleDevs[k].company = 0xFFFF;
+      bleDevs[k].mfgType = -1;
+      bleDevs[k].nsvc = 0;
       bleDevCount++;
     }
     if (k < bleDevCount) {
       if (rssi > bleDevs[k].rssi_max) bleDevs[k].rssi_max = rssi;
       if (bleDevs[k].count < 65535) bleDevs[k].count++;
       bleDevs[k].rid |= rid;
+      BleDev &b = bleDevs[k];
+      if (!b.name[0] && name[0]) memcpy(b.name, name, sizeof name);
+      if (b.company == 0xFFFF && company != 0xFFFF) { b.company = company; b.mfgType = mfgType; }
+      for (int j = 0; j < nsvc && b.nsvc < 3; j++) {
+        bool have = false;
+        for (int q = 0; q < b.nsvc; q++) have |= b.svc[q] == svc[j];
+        if (!have) b.svc[b.nsvc++] = svc[j];
+      }
     }
     portEXIT_CRITICAL(&bleMux);
 }
@@ -456,14 +563,15 @@ static void listenBluetooth() {
   scan.clearResults();
   esp_wifi_set_promiscuous(true);
 
-  static BleDev copy[BLE_SLOTS];
+  BleDev *copy = (BleDev *)malloc(sizeof(BleDev) * BLE_SLOTS);  // borrowed only while reporting
+  if (!copy) { emit("ERR,low memory, skipped Bluetooth report"); return; }
   portENTER_CRITICAL(&bleMux);
   int n = bleDevCount;
   uint32_t total = bleAdvTotal;
   memcpy(copy, bleDevs, sizeof(BleDev) * n);
   portEXIT_CRITICAL(&bleMux);
 
-  char line[80];
+  char line[140];
   snprintf(line, sizeof line, "B,%lu,%lu,%d", (unsigned long)window, (unsigned long)total, n);
   emit(line);
   for (int k = 0; k < n; k++) {
@@ -472,6 +580,22 @@ static void listenBluetooth() {
              d.mac[4], d.mac[5], d.rssi_max, d.count, d.rid ? 1 : 0);
     emit(line);
   }
+  for (int k = 0; k < n; k++) {                // identities, for devices that say anything about themselves
+    const BleDev &d = copy[k];
+    if (!d.name[0] && d.company == 0xFFFF && !d.nsvc) continue;
+    int len = snprintf(line, sizeof line, "DI,%02X:%02X:%02X:%02X:%02X:%02X,%d,", d.mac[0], d.mac[1], d.mac[2],
+                       d.mac[3], d.mac[4], d.mac[5], d.rssi_max);
+    if (d.company != 0xFFFF) len += snprintf(line + len, sizeof line - len, "%04X,", d.company);
+    else len += snprintf(line + len, sizeof line - len, "-,");
+    if (d.mfgType >= 0) len += snprintf(line + len, sizeof line - len, "%02X,", d.mfgType);
+    else len += snprintf(line + len, sizeof line - len, "-,");
+    for (int q = 0; q < d.nsvc; q++) len += snprintf(line + len, sizeof line - len, q ? ";%04X" : "%04X", d.svc[q]);
+    len += snprintf(line + len, sizeof line - len, ",");
+    for (int b = 0; d.name[b] && b < 16 && len < (int)sizeof line - 3; b++)
+      len += snprintf(line + len, sizeof line - len, "%02X", (uint8_t)d.name[b]);
+    emit(line);
+  }
+  free(copy);
 }
 
 // =========================================================================

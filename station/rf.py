@@ -17,10 +17,12 @@ import time
 
 import pygame
 
+from rfsurvey.identify import DeviceBook, download_oui, have_vendor_list, identify_peak
 from rfsurvey.remoteid import RemoteIdTracker
 from rfsurvey.scanner import ScannerCollector, ScannerError, ScannerNotFound, LANE_WIFI_CHANNELS
 from rfsurvey import sdr as sdrmod
 
+from .ism import IsmDecoder
 from .ui import (FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PURPLE, text, panel, Button, bar_color, font)
 
 WINDOW_S = 20.0
@@ -33,6 +35,9 @@ class RfService:
         self.port = scanner_port
         self.exclude = exclude_ports or (lambda: set())
         self.tracker = RemoteIdTracker()
+        self.book = DeviceBook()
+        self.ism = IsmDecoder()
+        self.vendor_status = "" if have_vendor_list() else "vendor names: not downloaded yet"
         self.cur = self._new()
         self.prev = None
         self.scanner_status = "ESP32 scanner: looking for it..."
@@ -49,6 +54,7 @@ class RfService:
     def _new(self, like=None):
         c = ScannerCollector(self.port, self.exclude)
         c.remote_id = self.tracker
+        c.book = self.book
         if like is not None:
             c.port, c.device, c.cc2500 = like.port, like.device, like.cc2500
             c.last_wifi, c.last_ble_t, c.last_sweep_t = like.last_wifi, like.last_ble_t, like.last_sweep_t
@@ -121,7 +127,27 @@ class RfService:
         return snap
 
     # -- RTL-SDR -----------------------------------------------------------
+    def start_ism(self):
+        self.stop_sdr()                  # one program at a time on the RTL-SDR
+        self.ism.start()
+
+    def stop_ism(self):
+        self.ism.stop()
+
+    def download_vendors(self):
+        self.vendor_status = "vendor names: downloading the IEEE list (~3 MB)..."
+
+        def run():
+            try:
+                n = download_oui()
+                self.vendor_status = f"vendor names: {n:,} manufacturers loaded"
+            except Exception as e:
+                self.vendor_status = f"vendor names: download failed ({e})"
+        threading.Thread(target=run, daemon=True).start()
+
     def start_sdr(self):
+        if self.ism.running:
+            self.ism.stop()
         if self.sdr is not None:
             return
         self._sdr_stop.clear()
@@ -147,6 +173,7 @@ class RfService:
         if self.survey_proc is not None and self.survey_proc.poll() is None:
             return "the full survey is already open in your browser"
         self.stop_sdr()
+        self.stop_ism()
         self._halt.set()            # scanner lets go of its port
         time.sleep(1.0)
         flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
@@ -161,6 +188,7 @@ class RfService:
             self.start_sdr()
 
     def close(self):
+        self.ism.stop()
         self._stop.set()
         self._halt.set()
         self._sdr_stop.set()
@@ -306,7 +334,8 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset):
             if y > inner.bottom - 14:
                 break
             col = RED if p["above_floor_db"] >= 30 else AMBER
-            text(surf, f"{p['freq_mhz']:8.2f} +{p['above_floor_db']:.0f}dB {p['band']}", (px, y), col, 12,
+            text(surf, f"{p['freq_mhz']:8.2f} +{p['above_floor_db']:.0f}dB "
+                       f"{identify_peak(p['freq_mhz'], p.get('width_mhz', 0))}", (px, y), col, 12,
                  maxw=inner.right - px)
             y += 15
     else:

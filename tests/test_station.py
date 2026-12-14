@@ -252,3 +252,47 @@ def test_tello_backend_commands():
     finally:
         be.close()
         srv.close()
+
+
+# ---------------------------------------------------------------- identification
+def test_identity_lines_and_labels():
+    from rfsurvey.scanner import ScannerCollector
+    from rfsurvey.identify import classify_ble, classify_ssid, identify_peak
+    c = ScannerCollector("COMX")
+    c.feed_line("W,6,200,10,10,0,0,0,-60,-50,3,40000")
+    assert c.feed_line("AP,60:60:1F:AA:BB:CC,6,-55,1," + "DJI-Mavic3".encode().hex().upper())
+    assert c.feed_line("AP,00:11:22:33:44:55,6,-70,0,")
+    assert c.feed_line("WT,60:60:1F:AA:BB:CC,6,120,40000,-55")
+    assert c.feed_line("DI,7A:00:00:00:00:01,-66,004C,12,,")
+    assert c.feed_line("DI,7A:00:00:00:00:02,-70,-,-,FFFA,")
+    assert c.feed_line("DI,7A:00:00:00:00:03,-72,-,-,," + "JBL Flip 5".encode().hex())
+    nets = c.book.networks()
+    assert nets[0]["kind"] == "drone" and nets[0]["ssid"] == "DJI-Mavic3"
+    assert nets[1]["what"] == "hidden network" and not nets[1]["secured"]
+    t = c.book.airtime_users()[0]
+    assert t["busy_pct"] == 20.0 and t["network"] == "DJI-Mavic3"
+    kinds = {d["mac"][-2:]: d["what"] for d in c.book.bluetooth()}
+    assert kinds["01"].startswith("Apple Find My") and kinds["02"] == "drone Remote ID"
+    assert kinds["03"] == "headphones / speaker"
+    assert classify_ble(0x004C, 0x07, [], "")[1] == "AirPods / Beats"
+    assert classify_ssid("TELLO-5A1B2C")[1] == "Tello drone"
+    assert classify_ssid("HomeNet")[0] == "network"
+    assert "ADS-B" in identify_peak(1090.0)
+    assert "hopping" in identify_peak(915.0, 6.0)
+    assert "FM" in identify_peak(98.1)
+    assert "FPV video" in identify_peak(1280.0, 8.0)
+
+
+def test_rtl_433_json():
+    from station.ism import IsmDecoder, describe
+    d = IsmDecoder()
+    assert not d.feed_line("rtl_433 version 23.11")
+    assert d.feed_line('{"time":"2026-12-14 10:00:00","model":"Acurite-Tower","id":1234,"channel":"A",'
+                       '"battery_ok":1,"temperature_C":21.44,"humidity":55,"mic":"CHECKSUM","freq":433.92,'
+                       '"rssi":-8.1}', now=100.0)
+    d.feed_line('{"model":"Acurite-Tower","id":1234,"temperature_C":21.5,"humidity":56}', now=130.0)
+    devs = d.devices(now=131.0)
+    assert len(devs) == 1 and devs[0]["count"] == 2 and devs[0]["age_s"] == 1
+    assert devs[0]["freq_mhz"] == 433.92
+    assert describe(devs[0]["readings"]) == "temperature C 21.5  humidity 56"
+    assert d.devices(now=1000.0) == []

@@ -2,11 +2,13 @@
 
 Run from the repo root:   python -m station
                           python -m station --tab rf
-Tabs (click them, or Ctrl+1..4):
+Tabs (click them, or Ctrl+1..5):
   FLY     cockpit HUD + the aircraft's own video + controller + position
   VIDEO   every video feed: single view or grid, record, snapshot
   RF      live interference picture: Wi-Fi/Bluetooth/2.4 GHz (ESP32) and
           24 MHz-1.77 GHz (RTL-SDR), plus the full graded survey
+  IDENTIFY what is transmitting: Wi-Fi networks, airtime hogs, Bluetooth devices,
+          433/915 MHz sensors (rtl_433) and labelled RTL-SDR peaks
   DETECT  Remote ID drones, ADS-B aircraft and your own aircraft on one map
 
 Flying keys work on every tab (Backspace always disarms). On the VIDEO tab,
@@ -36,12 +38,13 @@ from receiver.__main__ import Manager, REC_DIR, SNAP_DIR
 
 from .adsb import AdsbClient
 from .detect import draw_detect, RANGES
+from .identify_tab import draw_identify
 from .fly import draw_fly
 from .rf import RfService, draw_rf
 from .ui import BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, PANEL, text, Button
 
-TABS = ["fly", "video", "rf", "detect"]
-TAB_LABELS = {"fly": "FLY", "video": "VIDEO", "rf": "RF", "detect": "DETECT"}
+TABS = ["fly", "video", "rf", "identify", "detect"]
+TAB_LABELS = {"fly": "FLY", "video": "VIDEO", "rf": "RF", "identify": "IDENTIFY", "detect": "DETECT"}
 BAR_H = 38
 LOOP_HZ = 60
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
@@ -110,6 +113,9 @@ class Station:
             "sdr_stop": Button("Stop RTL-SDR", "sdr_stop"),
             "rf_reset": Button("Reset", "rf_reset"),
             "survey": Button("Full survey + report", "survey"),
+            "vendors": Button("Download vendor names", "vendors"),
+            "ism_start": Button("Decode 433/915 sensors", "ism_start"),
+            "ism_stop": Button("Stop 433/915 decoder", "ism_stop"),
             "home_own": Button("Home = my aircraft", "home_own"),
             "range": Button("Range", "range"),
         }
@@ -225,6 +231,7 @@ class Station:
                 self.tab = t
                 return
         on_tab = {"rf": ("sdr_stop" if self.rf and self.rf.sdr is not None else "sdr_start", "rf_reset", "survey"),
+                  "identify": ("vendors", "ism_stop" if self.rf and self.rf.ism.running else "ism_start"),
                   "detect": ("home_own", "range")}.get(self.tab, ())
         for name in on_tab:
             b = self.buttons[name]
@@ -236,6 +243,13 @@ class Station:
                 self.rf.stop_sdr()
             elif name == "rf_reset" and self.rf:
                 self.rf.reset()
+            elif name == "vendors" and self.rf:
+                self.rf.download_vendors()
+            elif name == "ism_start" and self.rf:
+                self.rf.start_ism()
+                self.flash(self.rf.ism.status, 6)
+            elif name == "ism_stop" and self.rf:
+                self.rf.stop_ism()
             elif name == "survey" and self.rf:
                 self.flash(self.rf.open_full_survey(), 6)
             elif name == "home_own":
@@ -258,7 +272,7 @@ class Station:
         elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
             self.click(ev.pos)
         elif ev.type == pygame.KEYDOWN:
-            if ev.mod & pygame.KMOD_CTRL and pygame.K_1 <= ev.key <= pygame.K_4:
+            if ev.mod & pygame.KMOD_CTRL and pygame.K_1 <= ev.key <= pygame.K_5:
                 self.tab = TABS[ev.key - pygame.K_1]
                 self.held.clear()
                 return True
@@ -352,6 +366,11 @@ class Station:
         elif self.tab == "rf":
             if self.rf:
                 draw_rf(body, self.rf, self.buttons, off)
+            else:
+                text(body, "RF scanner disabled in station/config/station.yaml", (20, 20), DIM, 15)
+        elif self.tab == "identify":
+            if self.rf:
+                draw_identify(body, self.rf, self.buttons, off)
             else:
                 text(body, "RF scanner disabled in station/config/station.yaml", (20, 20), DIM, 15)
         elif self.tab == "detect":

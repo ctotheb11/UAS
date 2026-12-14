@@ -7,6 +7,7 @@ One window that combines everything in this repo:
 | **FLY** | Fly any aircraft in the fleet: HUD, the aircraft's own video beside it, controller, GPS/telemetry | `cockpit/` |
 | **VIDEO** | Every video feed, single or grid, record (`R`) and snapshot (`P`) | `receiver/` |
 | **RF** | Live interference picture: Wi-Fi busy time per channel, Bluetooth load, 2.4 GHz spectrum (ESP32 + CC2500), wide sweep 24 MHz-1.77 GHz (RTL-SDR); one click to the full graded survey | `rf_survey/` |
+| **IDENTIFY** | What is transmitting: Wi-Fi networks (and which are drones), the devices using up each channel's airtime, Bluetooth devices by type (phones, trackers, headphones, PCs...), 433/915 MHz sensors decoded by rtl_433, and RTL-SDR peaks labelled with what they probably are | `rf_survey/` + `station/` |
 | **DETECT** | Everything flying nearby on one offline map: drones broadcasting Remote ID (ID, position, height, speed, pilot location), manned aircraft from ADS-B, and your own aircraft | `rf_survey/` + `station/` |
 
 ## Start it
@@ -15,7 +16,7 @@ Double-click **UAS Ground Station** on the desktop (or `UAS Ground Station.bat`
 in the repo). The first run on a new PC sets itself up (needs internet once).
 From a terminal: `python -m station` (`--tab rf` to open on a tab).
 
-Switch tabs by clicking them or with **Ctrl+1..4**.
+Switch tabs by clicking them or with **Ctrl+1..5**.
 
 ## Flying
 
@@ -89,6 +90,39 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 - **Full survey + report** opens the graded survey (live dashboard in your
   browser, saved HTML report). The tab hands its hardware over and picks it
   back up when the survey window closes.
+
+## IDENTIFY tab
+
+Everything here comes from what devices broadcast openly (network names,
+manufacturer codes, service types) or from where a signal sits in the band
+plan. Nothing is decrypted, and the contents of encrypted links (Wi-Fi data,
+DJI/Autel control and video, ELRS with a bind phrase) can't be read.
+
+- **Wi-Fi networks** and **Who is using the Wi-Fi airtime** need ESP32
+  firmware **2.3 or later**. Drone networks (DJI, Tello, Parrot, Autel,
+  Skydio, toy drones, OpenIPC, ELRS setup Wi-Fi) are shown in cyan, phone
+  hotspots in purple. The airtime list is the real interference picture: the
+  few devices keeping a channel busy, by maker or by the network they run.
+- **Vendor names**: press *Download vendor names* once to fetch the IEEE's
+  public list of MAC address prefixes (~4 MB, saved to `rf_survey/data/`).
+  Phones and many gadgets use randomized "private" addresses, which have no
+  maker.
+- **Bluetooth devices**: counted by type (Apple, Google, Samsung, Microsoft
+  devices, Find My beacons, AirPods, trackers, headphones, wearables, drone
+  Remote ID), then listed strongest (closest) first.
+- **433 / 915 MHz devices**: *Decode 433/915 sensors* runs
+  [rtl_433](https://github.com/merbanan/rtl_433) on the RTL-SDR, hopping
+  between 433.92 and 915 MHz every 30 s. It names 200+ kinds of device that
+  broadcast in the open (weather stations, tire-pressure sensors, door and
+  motion sensors, doorbells, remotes, utility meters) with their readings.
+  Unzip the Windows build from its releases page into `rf_survey/tools/`, or
+  set `RTL_433` to `rtl_433.exe`'s path. The RTL-SDR does one job at a time:
+  this stops the wide sweep, and starting the sweep stops this. If Windows
+  Smart App Control blocks it, the panel says so.
+- When the decoder is off and the RF tab's sweep is running, the same panel
+  lists the sweep's strongest signals with a best guess at what each one is
+  (FM radio, TV, cellular tower, ELRS/Crossfire hopping, 1.2 GHz FPV video,
+  ADS-B...). The RF tab's peak list uses the same labels.
 
 ## DETECT tab
 

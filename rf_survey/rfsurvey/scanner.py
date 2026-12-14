@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from .identify import DeviceBook
 from .remoteid import RemoteIdTracker
 
 BAUD = 460800
@@ -68,6 +69,8 @@ class ScannerCollector:
         # Ports never to open (opening a port resets the ESP32 on it, e.g. a flight-control bridge).
         self.exclude_ports = exclude_ports or (lambda: set())
         self.remote_id = RemoteIdTracker()
+        self.book = DeviceBook()          # who/what is transmitting (firmware 2.3+)
+        self._dwell: dict[int, int] = {}
         self.port = ""
         self.device = ""
         self.cc2500: Optional[bool] = None  # None until the firmware says
@@ -121,6 +124,7 @@ class ScannerCollector:
                 vals = [_int(v) for v in parts[2:12]]
                 dwell, frames, mgmt, data, ctrl, air, rmax, _ravg, tx, rid = vals
                 self.last_wifi = (ch, time.monotonic())
+                self._dwell[ch] = dwell
                 with self.lock:
                     c = self.w[ch]
                     c["dwell_ms"] += dwell
@@ -140,6 +144,25 @@ class ScannerCollector:
                 with self.lock:
                     d = self.rid_wifi.setdefault(mac, {"mac": mac, "channel": ch, "rssi_max": rssi})
                     d["rssi_max"] = max(d["rssi_max"], rssi)
+                return True
+            if kind == "AP" and len(parts) >= 6:
+                self.book.feed_ap(parts[1], _int(parts[2]), _int(parts[3]), parts[4].strip() == "1", parts[5].strip())
+                return True
+            if kind == "WT" and len(parts) >= 6:
+                ch = _int(parts[2])
+                self.book.feed_talker(parts[1], ch, _int(parts[3]), _int(parts[4]), self._dwell.get(ch, 200),
+                                      _int(parts[5]))
+                return True
+            if kind == "DI" and len(parts) >= 7:
+                company = None if parts[3] in ("-", "") else int(parts[3], 16)
+                mtype = None if parts[4] in ("-", "") else int(parts[4], 16)
+                svcs = [int(u, 16) for u in parts[5].split(";") if u]
+                try:
+                    name = bytes.fromhex(parts[6].strip()).decode("utf-8", "replace")
+                except ValueError:
+                    name = ""
+                self.book.feed_ble(parts[1], _int(parts[2]), company, mtype, svcs,
+                                   "".join(c for c in name if c.isprintable()))
                 return True
             if kind == "RM" and len(parts) >= 5:
                 self.remote_id.feed(parts[1], parts[2], _int(parts[3]), parts[4])

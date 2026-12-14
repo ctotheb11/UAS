@@ -53,7 +53,9 @@ The ESP32 is useful on its own and better with a CC2500 wired on:
   not just how many networks exist) and listens to Bluetooth continuously (hears far more than
   Windows). Both flag drone Remote ID, and from firmware 2.2 the ESP32 also passes on the Remote ID
   messages themselves (`RM` lines), so the UAS Ground Station's DETECT tab can show each drone's ID,
-  position, height, speed and pilot location.
+  position, height, speed and pilot location. Firmware 2.3 adds identities: Wi-Fi network names per
+  channel (`AP`), the top airtime users per channel (`WT`) and what each Bluetooth device says about
+  itself (`DI`: manufacturer, service types, name), shown on the ground station's IDENTIFY tab.
 - **With a CC2500:** also measures raw signal level across 2400-2483 MHz, which catches non-Wi-Fi
   interference such as video links and cameras.
 
