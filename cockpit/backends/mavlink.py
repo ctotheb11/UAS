@@ -147,7 +147,10 @@ class MavlinkBackend(ControlBackend):
     _arm_sent = None
 
     def read_telemetry(self) -> dict:
-        with self._lock:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return {}
+        with lock:
             return dict(self._telem)
 
     def close(self) -> None:

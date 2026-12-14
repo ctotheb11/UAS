@@ -353,3 +353,21 @@ def test_history_and_alerts():
     b.sound = False
     b.check([], [dict(drone_net, mine=True)], [], None, h, {"rid:1581F5TEST"})
     assert not b.log                                         # your own devices never alert
+
+
+def test_failed_aircraft_link_never_crashes():
+    """Regression: Tab to an ELRS quad whose bridge isn't plugged in used to crash the station."""
+    from cockpit.backends import make_backend
+    from cockpit.backends.base import OfflineBackend
+    be = make_backend("esp32_bridge", port="COM_DOES_NOT_EXIST", baud=921600)
+    try:
+        be.connect()
+        raise AssertionError("connect should fail")
+    except Exception:
+        pass
+    assert be.read_telemetry() == {}                  # half-connected backends no longer blow up
+    off = OfflineBackend("could not open port 'COM9'", "esp32_bridge")
+    assert off.send([1500] * 16, True) is False
+    assert off.read_telemetry() == {} and off.status.startswith("not connected")
+    mav = make_backend("mavlink", connection="udpin:0.0.0.0:14550")
+    assert mav.read_telemetry() == {}                 # before connect() too

@@ -22,6 +22,7 @@ class ControlBackend:
     def __init__(self, **opts):
         self.opts = opts
         self._status = "init"
+        self._telem = {}          # so read_telemetry() works even if connect() failed part-way
 
     # -- lifecycle -------------------------------------------------------
     def connect(self) -> None:
@@ -48,3 +49,17 @@ class ControlBackend:
     @property
     def status(self) -> str:
         return self._status
+
+
+class OfflineBackend(ControlBackend):
+    """Stands in for an aircraft whose link couldn't be opened: sends nothing, never raises,
+    and says why. A half-connected backend is never kept around."""
+    name = "offline"
+
+    def __init__(self, reason: str, inner_name: str = ""):
+        super().__init__()
+        self.inner_name = inner_name
+        self._status = f"not connected: {reason}"
+
+    def send(self, channels_us, armed: bool) -> bool:
+        return False

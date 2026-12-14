@@ -15,7 +15,13 @@ if errorlevel 1 goto fail
 rem OpenCV's video decoder only reads these at start-up (see receiver\video_env.py)
 set "OPENCV_FFMPEG_CAPTURE_OPTIONS=fflags;nobuffer|flags;low_delay|probesize;500000|analyzeduration;500000|reorder_queue_size;0|protocol_whitelist;file,udp,rtp,rtsp,tcp,http,https,tls,crypto,data"
 ".venv\Scripts\python.exe" -m station %*
-if errorlevel 1 pause
+rem any non-zero exit, including native crashes (negative codes), keeps this window open
+if %errorlevel% neq 0 (
+  echo.
+  echo The ground station stopped unexpectedly ^(exit code %errorlevel%^).
+  echo Details: logs\station.log and logs\native_crash.log
+  pause
+)
 exit /b
 
 :fail

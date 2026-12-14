@@ -36,6 +36,7 @@ import yaml
 from cockpit.model import load_models, load_keymap
 from cockpit.inputengine import InputEngine
 from cockpit.backends import make_backend, serial_port_of
+from cockpit.backends.base import OfflineBackend
 from cockpit.sticks import Sticks
 from receiver.feeds import load_feeds
 from receiver.sources import decoder_name
@@ -156,12 +157,18 @@ class Station:
         self.flash_msg, self.flash_until = msg, time.time() + secs
 
     def _open_backend(self, model):
-        be = make_backend(model.backend, **model.backend_opts)
         try:
+            be = make_backend(model.backend, **model.backend_opts)
             be.connect()
+            return be
         except Exception as e:
-            self.flash(f"{model.name}: {e}", 6)
-        return be
+            reason = str(e).splitlines()[0][:120] if str(e) else type(e).__name__
+            self.flash(f"{model.name}: couldn't connect ({reason})", 8)
+            try:
+                be.close()
+            except Exception:
+                pass
+            return OfflineBackend(reason, model.backend)
 
     def next_model(self):
         self.eng.disarm()
@@ -469,17 +476,26 @@ class Station:
             con = "connected" in st and "dis" not in st
             out.append(("adsb", f"ADS-B ({len(self.adsb.aircraft())})" if con else "ADS-B off",
                         GREEN if con else OFF_COL))
-        srcs = [s for s in self.mgr.sources.values() if s]
-        live = sum(1 for s in srcs if s.status == "live")
-        out.append(("video", f"video {live} live" if live else ("video: no signal" if srcs else "video off"),
-                    GREEN if live else AMBER if srcs else OFF_COL))
+        running = {k: s for k, s in self.mgr.sources.items() if s}
+        real = [s for k, s in running.items() if self.feeds[k].source != "test"]   # test patterns aren't video
+        live = sum(1 for s in real if s.status == "live")
+        if live:
+            out.append(("video", f"video: {live} live feed" + ("s" if live > 1 else ""), GREEN))
+        elif real:
+            out.append(("video", "video: no signal", AMBER))
+        elif running:
+            out.append(("video", "video: test pattern", OFF_COL))
+        else:
+            out.append(("video", "video off", OFF_COL))
         bs = self.backend.status.lower()
-        if not ok:
+        if isinstance(self.backend, OfflineBackend):
+            out.append(("link", "aircraft: not connected", AMBER))
+        elif not ok:
             out.append(("link", "aircraft link: SEND FAIL", RED))
         elif "no hardware" in bs:
             out.append(("link", "aircraft: simulator", OFF_COL))
         else:
-            bad = any(w in bs for w in ("lost", "no ", "error", "refused", "waiting"))
+            bad = any(w in bs for w in ("lost", "no ", "not connected", "error", "refused", "waiting"))
             out.append(("link", "aircraft link", AMBER if bad else GREEN))
         return out
 
@@ -615,6 +631,45 @@ class Station:
             self.adsb.stop()
 
 
+LOG_DIR = os.path.join(REPO, "logs")
+
+
+class ErrorLog:
+    """Writes each distinct error (with its traceback) to logs/station.log once, and shows it in the strip."""
+
+    def __init__(self):
+        self.seen = set()
+
+    def record(self, e, st, note=""):
+        import traceback
+        tb = traceback.format_exc()
+        key = tb.strip().splitlines()[-1] + (tb.strip().splitlines()[-3] if len(tb.splitlines()) > 2 else "")
+        if key not in self.seen:
+            self.seen.add(key)
+            try:
+                os.makedirs(LOG_DIR, exist_ok=True)
+                with open(os.path.join(LOG_DIR, "station.log"), "a", encoding="utf-8") as f:
+                    f.write(f"\n{time.strftime('%Y-%m-%d %H:%M:%S')} tab={st.tab} {note}\n{tb}")
+            except OSError:
+                pass
+            print(tb, file=sys.stderr)
+        st.flash(f"{note or 'error'}: {type(e).__name__}: {e}  (logs/station.log)"[:160], 8)
+
+
+def _start_crash_log():
+    """Native crashes (graphics/video libraries) can't be caught; at least record where they happened."""
+    import faulthandler
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        f = open(os.path.join(LOG_DIR, "native_crash.log"), "a", encoding="utf-8")
+        f.write(f"\n--- started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        f.flush()
+        faulthandler.enable(f)
+        return f
+    except OSError:
+        return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m station", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -626,6 +681,7 @@ def main(argv=None):
         relaunch_with_video_env("station")
 
     os.chdir(REPO)
+    _crash_file = _start_crash_log()   # noqa: F841  (kept open for the life of the process)
     pygame.display.init()
     pygame.font.init()
     pygame.joystick.init()
@@ -637,28 +693,47 @@ def main(argv=None):
     canvas = None
 
     running, last, n = True, time.perf_counter(), 0
+    errors = ErrorLog()
     try:
         while running:
             now = time.perf_counter()
             dt, last = now - last, now
             for ev in pygame.event.get():
-                if not st.handle(ev):
-                    running = False
-            ok = st.fly_step(dt)
-            st.tick()
-            st.video_sources()
+                try:
+                    if not st.handle(ev):
+                        running = False
+                except Exception as e:
+                    errors.record(e, st)
+            try:
+                ok = st.fly_step(dt)
+            except Exception as e:                  # flying must never take the window down
+                st.eng.disarm()
+                errors.record(e, st, "flight step failed - DISARMED")
+                ok = False
+            try:
+                st.tick()
+                st.video_sources()
+            except Exception as e:
+                errors.record(e, st)
             win = pygame.display.get_surface()
             st.eff_scale = max(1.0, min(st.scale, win.get_width() / 1000, win.get_height() / 600))
             if st.eff_scale < 1.01:
                 st.eff_scale = 1.0
-            if st.eff_scale == 1.0:
-                st.draw(win, ok)
-            else:                                   # draw smaller, then enlarge: bigger text, same layout
-                size = (int(win.get_width() / st.eff_scale), int(win.get_height() / st.eff_scale))
-                if canvas is None or canvas.get_size() != size:
-                    canvas = pygame.Surface(size)
-                st.draw(canvas, ok)
-                pygame.transform.smoothscale(canvas, win.get_size(), win)
+            try:
+                if st.eff_scale == 1.0:
+                    st.draw(win, ok)
+                else:                               # draw smaller, then enlarge: bigger text, same layout
+                    size = (int(win.get_width() / st.eff_scale), int(win.get_height() / st.eff_scale))
+                    if canvas is None or canvas.get_size() != size:
+                        canvas = pygame.Surface(size)
+                    st.draw(canvas, ok)
+                    pygame.transform.smoothscale(canvas, win.get_size(), win)
+            except Exception as e:
+                errors.record(e, st)
+                win.fill(BG)
+                text(win, "Display error - the details are in logs/station.log. Flying keys still work;",
+                     (20, 20), RED, 16, True)
+                text(win, "Backspace disarms. Switch tabs (Ctrl+1..5) to carry on.", (20, 44), FG, 15)
             pygame.display.flip()
             clock.tick(LOOP_HZ)
             n += 1
