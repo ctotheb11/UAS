@@ -6,3 +6,6 @@ venv/
 *.pcapng
 secrets.yaml
 cockpit.sh
+recordings/
+snapshots/
+receiver.sh

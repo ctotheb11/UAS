@@ -1,3 +1,5 @@
 pygame>=2.5
 pyserial>=3.5
 PyYAML>=6.0
+av>=14.0          # video receiver: FFmpeg decode (H.264/H.265/MJPEG, RTSP/RTP/UDP, v4l2)
+numpy>=1.24       # video receiver: frame buffers
