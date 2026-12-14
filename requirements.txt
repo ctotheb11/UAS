@@ -1,5 +1,9 @@
-pygame>=2.5
-pyserial>=3.5
+pygame-ce>=2.5      # windows, HUD, keyboard/gamepad (drop-in pygame fork; has Python 3.14 builds)
+pyserial>=3.5       # ESP32 CRSF bridge, ESP32 RF scanner, MAVLink radios
 PyYAML>=6.0
-av>=14.0          # video receiver: FFmpeg decode (H.264/H.265/MJPEG, RTSP/RTP/UDP, v4l2)
-numpy>=1.24       # video receiver: frame buffers
+numpy>=1.24         # video frames
+opencv-python>=4.8  # video decode on Windows (PyAV's DLLs are blocked by Smart App Control)
+av>=14.0; sys_platform != "win32"   # video decode + stream-copy recording on Linux
+pymavlink>=2.4      # ArduPilot / PX4 aircraft
+bleak>=0.22         # RF survey: PC Bluetooth scan
+pytest>=8           # tests

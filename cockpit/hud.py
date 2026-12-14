@@ -15,12 +15,24 @@ AMBER = (235, 180, 60)
 BLUE = (90, 170, 240)
 
 
-def draw(screen, eng, model, telem, status, flash):
+FONT = "consolas,dejavusansmono,menlo,couriernew"
+_fonts = {}
+
+
+def font(size, bold=False):
+    k = (size, bold)
+    if k not in _fonts:
+        _fonts[k] = pygame.font.SysFont(FONT, size, bold=bold)
+    return _fonts[k]
+
+
+def draw(screen, eng, model, telem, status, flash, flip=True, footer=True):
+    """Draw the HUD onto `screen` (the window, or a subsurface of it)."""
     screen.fill(BG)
     W, H = screen.get_size()
-    big = pygame.font.SysFont("dejavusansmono", 26, bold=True)
-    mid = pygame.font.SysFont("dejavusansmono", 18)
-    small = pygame.font.SysFont("dejavusansmono", 14)
+    big = font(26, True)
+    mid = font(18)
+    small = font(14)
 
     ch = eng.channels_us()
 
@@ -73,22 +85,28 @@ def draw(screen, eng, model, telem, status, flash):
     # --- telemetry + mode ---
     tx, ty = 600, 70
     screen.blit(mid.render("LINK", True, DIM), (tx, ty - 26))
-    lines = [
-        f"mode   {eng.mode}",
-        f"lq     {telem.get('lq', '--')}",
-        f"rssi   {telem.get('rssi', '--')} dBm",
-        f"batt   {telem.get('voltage', '--')} V",
-    ]
+    lines = [f"mode   {eng.mode}" + (f"  {telem['mode']}" if telem.get("mode") else "")]
+    for key, label, unit in (("lq", "lq", ""), ("rssi", "rssi", " dBm"), ("voltage", "batt", " V"),
+                             ("battery_pct", "batt", " %"), ("alt", "alt", " m"), ("speed", "speed", " m/s"),
+                             ("heading", "hdg", " deg"), ("sats", "sats", "")):
+        if key in telem:
+            lines.append(f"{label:<6} {telem[key]}{unit}")
+    if len(lines) == 1:
+        lines += ["lq     --", "rssi   -- dBm", "batt   -- V"]
+    if "vehicle_armed" in telem:
+        lines.append("vehicle " + ("ARMED" if telem["vehicle_armed"] else "disarmed"))
     for i, ln in enumerate(lines):
-        screen.blit(small.render(ln, True, FG), (tx, ty + i * 17))
+        screen.blit(small.render(ln[:20], True, FG), (tx, ty + i * 17))
 
     # --- footer: backend status + flash message + keys ---
     screen.blit(small.render(f"backend: {status}", True, AMBER), (16, H - 54))
     if flash:
         screen.blit(small.render(flash, True, GREEN), (16, H - 36))
-    screen.blit(small.render(
-        "WASD throttle/yaw  arrows pitch/roll  Space arm  Backspace disarm  "
-        "X cut  1/2/3 mode  F1/F2 band  Tab aircraft  Esc quit",
-        True, DIM), (16, H - 18))
+    if footer:
+        screen.blit(small.render(
+            "WASD throttle/yaw  arrows pitch/roll  Space arm  Backspace disarm  "
+            "X cut  1/2/3 mode  F1/F2 band  Tab aircraft  Esc quit",
+            True, DIM), (16, H - 18))
 
-    pygame.display.flip()
+    if flip:
+        pygame.display.flip()

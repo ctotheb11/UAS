@@ -9,3 +9,8 @@ cockpit.sh
 recordings/
 snapshots/
 receiver.sh
+station/config/local.yaml
+rf_survey/surveys/
+rf_survey/tools/
+firmware/**/build/
+rf_survey/firmware/**/build/

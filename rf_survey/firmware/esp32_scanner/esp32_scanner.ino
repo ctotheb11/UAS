@@ -23,6 +23,8 @@
 //   RW,<mac>,<ch>,<rssi>                                 Wi-Fi Remote ID transmitter
 //   B,<window ms>,<advertisements>,<devices>             one Bluetooth listening window
 //   D,<mac>,<rssi max>,<count>,<remote id 0/1>           a device heard in that window
+//   RM,<W|B>,<mac>,<rssi>,<50 hex chars>                 one Remote ID message (ASTM F3411,
+//                                                        25 bytes), each type once per round
 //   ERR,<message>
 
 #include <SPI.h>
@@ -30,7 +32,7 @@
 #include <esp_wifi.h>
 #include <BLE.h>  // arduino-esp32 core 4.x Bluetooth library
 
-static const char *FW_VERSION = "2.1";
+static const char *FW_VERSION = "2.2";
 static const uint32_t BAUD = 460800;
 static const uint32_t DWELL_MS = 200;       // time listening on each Wi-Fi channel
 static const uint32_t BLE_WINDOW_S = 2;     // Bluetooth listening window after each Wi-Fi round
@@ -207,10 +209,75 @@ static uint32_t airtimeUs(const wifi_pkt_rx_ctrl_t &c) {
   return 36 + (uint32_t)(bits / mbps);
 }
 
-static bool hasRemoteIdIe(const uint8_t *p, int len) {
-  for (int i = 0; i + 4 <= len; i++)
-    if (p[i] == 0xFA && p[i + 1] == 0x0B && p[i + 2] == 0xBC && p[i + 3] == 0x0D) return true;
-  return false;
+// --- Remote ID messages (Wi-Fi and Bluetooth): the latest of each type per drone ---
+struct RidMsgs {
+  uint8_t mac[6];
+  char src;          // 'W' Wi-Fi, 'B' Bluetooth
+  int8_t rssi;
+  uint8_t have;      // bit per message type 0..5
+  uint8_t msg[6][25];
+};
+static const int RIDM_SLOTS = 8;
+static RidMsgs ridMsgs[RIDM_SLOTS];
+static int ridMsgCount;
+static portMUX_TYPE ridMux = portMUX_INITIALIZER_UNLOCKED;
+
+static void storeRidMsg(const uint8_t *mac, char src, int rssi, const uint8_t *m) {
+  uint8_t t = m[0] >> 4;
+  if (t > 5) return;
+  portENTER_CRITICAL(&ridMux);
+  int k = 0;
+  for (; k < ridMsgCount; k++) if (ridMsgs[k].src == src && memcmp(ridMsgs[k].mac, mac, 6) == 0) break;
+  if (k == ridMsgCount && ridMsgCount < RIDM_SLOTS) {
+    memcpy(ridMsgs[k].mac, mac, 6);
+    ridMsgs[k].src = src;
+    ridMsgs[k].rssi = rssi;
+    ridMsgs[k].have = 0;
+    ridMsgCount++;
+  }
+  if (k < ridMsgCount) {
+    memcpy(ridMsgs[k].msg[t], m, 25);
+    ridMsgs[k].have |= 1 << t;
+    if (rssi > ridMsgs[k].rssi) ridMsgs[k].rssi = rssi;
+  }
+  portEXIT_CRITICAL(&ridMux);
+}
+
+// p = first message byte (after the counter). A message pack (type 0xF) holds several.
+static void storeRidPayload(const uint8_t *mac, char src, int rssi, const uint8_t *p, int n) {
+  if (n < 25) return;
+  if ((p[0] >> 4) == 0xF) {
+    if (n < 3 || p[1] != 25) return;
+    for (int i = 0; i < p[2] && 3 + (i + 1) * 25 <= n; i++) storeRidMsg(mac, src, rssi, p + 3 + i * 25);
+  } else {
+    storeRidMsg(mac, src, rssi, p);
+  }
+}
+
+static void emitRidMessages() {
+  static RidMsgs copy[RIDM_SLOTS];
+  portENTER_CRITICAL(&ridMux);
+  int n = ridMsgCount;
+  memcpy(copy, ridMsgs, sizeof(RidMsgs) * n);
+  ridMsgCount = 0;
+  portEXIT_CRITICAL(&ridMux);
+  char line[96];
+  for (int k = 0; k < n; k++) {
+    for (int t = 0; t < 6; t++) {
+      if (!(copy[k].have & (1 << t))) continue;
+      int len = snprintf(line, sizeof line, "RM,%c,%02X:%02X:%02X:%02X:%02X:%02X,%d,", copy[k].src, copy[k].mac[0],
+                         copy[k].mac[1], copy[k].mac[2], copy[k].mac[3], copy[k].mac[4], copy[k].mac[5], copy[k].rssi);
+      for (int b = 0; b < 25; b++) len += snprintf(line + len, sizeof line - len, "%02X", copy[k].msg[t][b]);
+      emit(line);
+    }
+  }
+}
+
+// Offset of the Remote ID vendor element's OUI+type (FA 0B BC 0D), or -1.
+static int findRemoteIdIe(const uint8_t *p, int len) {
+  for (int i = 2; i + 4 <= len; i++)
+    if (p[i - 2] == 0xDD && p[i] == 0xFA && p[i + 1] == 0x0B && p[i + 2] == 0xBC && p[i + 3] == 0x0D) return i;
+  return -1;
 }
 
 static void onWifiPacket(void *buf, wifi_promiscuous_pkt_type_t type) {
@@ -221,7 +288,14 @@ static void onWifiPacket(void *buf, wifi_promiscuous_pkt_type_t type) {
   int len = c.sig_len > 4 ? c.sig_len - 4 : 0;  // without the checksum
   uint32_t air = airtimeUs(c);
   uint8_t sub = (f[0] >> 4) & 0xF;
-  bool rid = type == WIFI_PKT_MGMT && (sub == 8 || sub == 13) && len > 28 && hasRemoteIdIe(f + 24, len - 24);
+  int ridAt = (type == WIFI_PKT_MGMT && (sub == 8 || sub == 13) && len > 28) ? findRemoteIdIe(f + 24, len - 24) : -1;
+  bool rid = ridAt >= 0;
+  if (rid) {
+    const uint8_t *ie = f + 24 + ridAt;                // OUI(3) type(1) counter(1) messages...
+    int ieEnd = ridAt + ie[-1];                        // element length counts from the OUI
+    if (ieEnd > len - 24) ieEnd = len - 24;
+    storeRidPayload(f + 10, 'W', c.rssi, ie + 5, ieEnd - ridAt - 5);
+  }
   bool hasTa = type != WIFI_PKT_CTRL && len >= 16;
   uint32_t h = 0;
   if (hasTa) {
@@ -313,14 +387,16 @@ static uint32_t bleAdvTotal;
 static portMUX_TYPE bleMux = portMUX_INITIALIZER_UNLOCKED;
 static bool bleOk = false;
 
-static bool isRemoteIdAdv(const uint8_t *p, size_t n) {
+// Service data 0xFFFA: len, 0x16, FA FF, app code 0x0D, counter, message(s). Returns the
+// offset of the AD structure or -1.
+static int findRemoteIdAdv(const uint8_t *p, size_t n) {
   for (size_t i = 0; i + 1 < n;) {
     uint8_t len = p[i];
     if (len == 0 || i + 1 + len > n) break;
-    if (p[i + 1] == 0x16 && len >= 3 && p[i + 2] == 0xFA && p[i + 3] == 0xFF) return true;  // service data 0xFFFA
+    if (p[i + 1] == 0x16 && len >= 3 && p[i + 2] == 0xFA && p[i + 3] == 0xFF) return (int)i;
     i += 1 + len;
   }
-  return false;
+  return -1;
 }
 
 static void onAdvertisement(const BLEAdvertisedDevice &dev) {
@@ -329,7 +405,11 @@ static void onAdvertisement(const BLEAdvertisedDevice &dev) {
     if (sscanf(dev.getAddress().toString().c_str(), "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6)
       for (int i = 0; i < 6; i++) mac[i] = (uint8_t)b[i];
     int rssi = dev.getRSSI();
-    bool rid = isRemoteIdAdv(dev.getPayload(), dev.getPayloadLength());
+    const uint8_t *payload = dev.getPayload();
+    int ridAt = findRemoteIdAdv(payload, dev.getPayloadLength());
+    bool rid = ridAt >= 0;
+    if (rid && payload[ridAt] >= 5 && payload[ridAt + 4] == 0x0D)
+      storeRidPayload(mac, 'B', rssi, payload + ridAt + 6, payload[ridAt] - 5);
 
     portENTER_CRITICAL(&bleMux);
     bleAdvTotal++;
@@ -408,6 +488,7 @@ static void radioTask(void *) {
     sayHello();  // every round (~5 s), so the PC knows the setup soon after connecting
     for (int ch = 1; ch <= 13; ch++) listenOnChannel(ch);
     if (bleOk) listenBluetooth();
+    emitRidMessages();
   }
 }
 

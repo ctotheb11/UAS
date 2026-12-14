@@ -10,6 +10,12 @@ feeds:
     source: test
     opts: {width: 640, height: 360, fps: 30}
 
+  sim:
+    name: "Simulator view (test pattern)"
+    source: test
+    opts: {width: 640, height: 360, fps: 30}
+    notes: "Shown on the Fly tab for the Dummy / Sim aircraft."
+
   loopback:
     name: "Loopback H.264 (tools/send_test_stream.py)"
     source: udp
@@ -21,7 +27,8 @@ feeds:
     source: uvc
     # ls /dev/video*  and  v4l2-ctl --list-formats-ext -d /dev/video0  to pick these.
     # Most OTG receivers give 720x480 (NTSC) or 720x576 (PAL); MJPEG is lowest latency.
-    opts: {device: /dev/video0, size: 720x480, fps: 30, input_format: mjpeg}
+    # Windows: device is the camera number (0 = first). Linux: /dev/video0.
+    opts: {device: 0, size: 720x480, fps: 30, input_format: mjpeg}
     notes: "Also used for any HDMI->USB capture dongle (goggles HDMI out, DVR out)."
 
   skyrider:
@@ -38,7 +45,7 @@ feeds:
   micro24:
     name: "2.4 GHz Micro Quad (analog VTX -> USB receiver)"
     source: uvc
-    opts: {device: /dev/video0, size: 720x480, fps: 30, input_format: mjpeg}
+    opts: {device: 0, size: 720x480, fps: 30, input_format: mjpeg}
 
   longrange900:
     name: "Long Range (OpenIPC + wfb-ng, RTP on 5600)"
@@ -57,3 +64,25 @@ feeds:
     source: http
     enabled: false
     opts: {url: "http://192.168.4.1:81/stream"}
+
+  tello:
+    name: "Tello camera (UDP 11111)"
+    source: udp
+    opts: {port: 11111, codec: h264}
+    notes: "Join the TELLO Wi-Fi and select the Tello aircraft: it turns the video on."
+
+  ardupilot:
+    name: "ArduPilot aircraft video (analog/HDMI capture)"
+    source: uvc
+    opts: {device: 0, size: 720x480, fps: 30, input_format: mjpeg}
+
+  px4:
+    name: "PX4 aircraft video (RTP 5600)"
+    source: rtp
+    opts: {port: 5600, codec: h264, payload: 96}
+
+  mjpeg_test:
+    name: "MJPEG test stream (tools/mjpeg_test_server.py)"
+    source: http
+    opts: {url: "http://127.0.0.1:8081/stream"}
+    notes: "Run: python tools/mjpeg_test_server.py"

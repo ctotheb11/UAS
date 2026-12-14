@@ -1,0 +1,254 @@
+"""Tests for the ground station pieces that don't need hardware.
+
+Run from the repo root:  python -m pytest -q tests
+"""
+
+import os
+import socket
+import struct
+import sys
+import threading
+import time
+
+import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, "rf_survey"))
+
+from cockpit.model import load_models, Model, Rates                      # noqa: E402
+from cockpit.inputengine import InputEngine                                # noqa: E402
+from cockpit.backends import make_backend, serial_port_of                  # noqa: E402
+from rfsurvey.remoteid import decode_message, RemoteIdTracker              # noqa: E402
+from rfsurvey.scanner import ScannerCollector                              # noqa: E402
+from station.adsb import AdsbClient                                        # noqa: E402
+from station.ui import distance_bearing                                    # noqa: E402
+
+
+# ---------------------------------------------------------------- Remote ID
+def location_msg(lat, lon, height_m, speed_ms=10.0, heading=90, status=2):
+    ew = 0x02 if heading >= 180 else 0
+    flags = (status << 4) | ew
+    return (bytes([0x12, flags, heading % 180, int(speed_ms / 0.25), 4])
+            + struct.pack("<ii", int(lat * 1e7), int(lon * 1e7))
+            + struct.pack("<HHH", int((height_m + 1000) * 2), int((height_m + 1000) * 2), int((height_m + 1000) * 2))
+            + bytes(6))
+
+
+def basic_id(uas_id="1581F5FJD2290012345"):
+    return bytes([0x02, 0x12]) + uas_id.encode().ljust(20, b"\0") + bytes(3)
+
+
+def system_msg(lat, lon):
+    return bytes([0x42, 0x01]) + struct.pack("<ii", int(lat * 1e7), int(lon * 1e7)) + bytes(15)
+
+
+def test_decode_location():
+    m = decode_message(location_msg(40.7128, -74.006, 55.5, speed_ms=12.5, heading=270))
+    assert m["type"] == 1 and m["status"] == "airborne"
+    assert m["lat"] == pytest.approx(40.7128) and m["lon"] == pytest.approx(-74.006)
+    assert m["height_m"] == 55.5 and m["speed_ms"] == 12.5 and m["heading_deg"] == 270
+
+
+def test_decode_basic_id_and_operator():
+    b = decode_message(basic_id())
+    assert b["uas_id"] == "1581F5FJD2290012345" and b["id_type"] == "serial number"
+    assert b["ua_type"] == "multirotor/helicopter"
+    s = decode_message(system_msg(40.71, -74.0))
+    assert s["operator_lat"] == pytest.approx(40.71)
+    op = decode_message(bytes([0x52, 0]) + b"FIN87astrdge12k8".ljust(20, b"\0") + bytes(3))
+    assert op["operator_id"] == "FIN87astrdge12k8"
+
+
+def test_tracker_merges_wifi_and_bluetooth_and_expires():
+    t = RemoteIdTracker()
+    t.feed("B", "AA:AA:AA:AA:AA:01", -70, basic_id().hex(), now=100)
+    t.feed("B", "AA:AA:AA:AA:AA:01", -70, location_msg(40.0, -75.0, 30).hex(), now=100)
+    t.feed("W", "BB:BB:BB:BB:BB:02", -55, basic_id().hex(), now=101)
+    t.feed("W", "BB:BB:BB:BB:BB:02", -55, location_msg(40.001, -75.0, 32).hex(), now=101)
+    ds = t.drones(now=102)
+    assert len(ds) == 1
+    d = ds[0]
+    assert d["links"] == ["Bluetooth", "Wi-Fi"] and d["rssi"] == -55
+    assert d["lat"] == pytest.approx(40.001) and d["height_m"] == 32
+    assert t.drones(now=200) == []
+
+
+def test_no_position_keeps_last_good_one():
+    t = RemoteIdTracker()
+    t.feed("B", "M", -60, location_msg(40.0, -75.0, 10).hex(), now=1)
+    t.feed("B", "M", -60, location_msg(0, 0, 10).hex(), now=2)     # 0,0 = no fix
+    assert t.drones(now=3)[0]["lat"] == pytest.approx(40.0)
+
+
+def test_scanner_parses_rm_lines():
+    c = ScannerCollector()
+    assert c.feed_line("RM,W,11:22:33:44:55:66,-48," + location_msg(51.5, -0.12, 80).hex().upper())
+    assert c.feed_line("RM,W,11:22:33:44:55:66,-48," + basic_id("DRONE1").hex())
+    d = c.remote_id.drones()[0]
+    assert d["uas_id"] == "DRONE1" and d["lat"] == pytest.approx(51.5) and d["link"] == "Wi-Fi"
+
+
+def test_scanner_skips_flight_ports(monkeypatch):
+    import rfsurvey.scanner as sc
+    monkeypatch.setattr(sc, "candidate_ports", lambda: [("COM4", "CP210x")])
+    c = ScannerCollector(exclude_ports=lambda: {"com4"})
+    with pytest.raises(sc.ScannerNotFound):
+        c._open(attempts=1)
+
+
+# ---------------------------------------------------------------- ADS-B
+def test_adsb_sbs_parsing():
+    a = AdsbClient.__new__(AdsbClient)
+    a.lock, a._ac, a.messages = threading.Lock(), {}, 0
+    assert a.feed_line("MSG,1,1,1,ABC123,1,,,,,UAL12   ,,,,,,,,,,,", now=10)
+    assert a.feed_line("MSG,3,1,1,ABC123,1,,,,,,3500,,,40.5,-74.2,,,0,0,0,0", now=11)
+    assert a.feed_line("MSG,4,1,1,ABC123,1,,,,,,,140,270,,,-512,,0,0,0,0", now=11)
+    assert not a.feed_line("garbage")
+    ac = a.aircraft(now=12)[0]
+    assert ac["callsign"] == "UAL12" and ac["alt_ft"] == 3500 and ac["lat"] == 40.5 and ac["track"] == 270
+    assert a.aircraft(now=100) == []
+
+
+def test_distance_bearing():
+    d, b = distance_bearing(40.0, -75.0, 40.01, -75.0)
+    assert d == pytest.approx(1113, rel=0.01) and b == pytest.approx(0, abs=0.5)
+    d, b = distance_bearing(40.0, -75.0, 40.0, -74.99)
+    assert b == pytest.approx(90, abs=0.5)
+
+
+# ---------------------------------------------------------------- flying
+def model(**kw):
+    base = dict(key="t", name="t", backend="dummy", channel_map={"roll": 1, "pitch": 2, "throttle": 3, "yaw": 4,
+                                                                 "arm": 5}, rates=Rates(expo=0.0))
+    base.update(kw)
+    return Model(**base)
+
+
+def test_profiles_load_with_new_aircraft():
+    models, order, active = load_models()
+    assert {"tello", "ardupilot", "px4"} <= set(order)
+    assert models["tello"].throttle_style == "centered"
+    ports = {serial_port_of(m.backend, m.backend_opts) for m in models.values()} - {None}
+    assert "COM5" in ports          # ArduPilot radio port: the RF scanner must never open it
+
+
+def test_latched_throttle_safety():
+    e = InputEngine(model())
+    e.update(1.0, {"throttle_up"})
+    assert e.channels_us()[2] == 1000                   # disarmed: forced idle
+    assert "blocked" in e.toggle_arm()                  # throttle up: no arming
+    e.throttle_cut()
+    assert e.toggle_arm() == "ARMED"
+
+
+def test_centered_throttle_holds_and_springs_back():
+    e = InputEngine(model(throttle_style="centered"))
+    assert e.channels_us()[2] == 1500                   # hold height while disarmed
+    assert e.toggle_arm() == "ARMED"
+    for _ in range(30):
+        e.update(0.05, {"throttle_up"})
+    assert e.channels_us()[2] == 2000                   # climb
+    for _ in range(30):
+        e.update(0.05, set())
+    assert e.channels_us()[2] == 1500                   # released: hold
+
+
+def test_sticks_override_keys():
+    e = InputEngine(model())
+    e.toggle_arm()
+    e.update(0.1, {"roll_left"}, {"roll": 0.5, "throttle": 0.25})
+    ch = e.channels_us()
+    assert ch[0] == 1750 and ch[2] == 1250
+
+
+# ---------------------------------------------------------------- backends
+def test_mavlink_backend_against_fake_vehicle():
+    from pymavlink import mavutil
+    port = 14562
+    be = make_backend("mavlink", connection=f"udpin:127.0.0.1:{port}", flavor="ardupilot", rate_hz=50)
+    be.connect()
+    from pymavlink.dialects.v20 import ardupilotmega as apm
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)       # the "drone", on its own port
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(0.05)
+
+    class Out:
+        def write(self, b):
+            sock.sendto(b, ("127.0.0.1", port))
+    veh = type("Veh", (), {})()
+    veh.mav = apm.MAVLink(Out(), srcSystem=1, srcComponent=1)
+    got = {"rc": None, "arm": None}
+    stop = threading.Event()
+
+    def vehicle():
+        last = 0
+        while not stop.is_set():
+            if time.time() - last > 0.2:
+                last = time.time()
+                veh.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                       mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED if got["arm"] else 0, 0, 4)
+                veh.mav.global_position_int_send(0, int(40.1e7), int(-75.2e7), 0, 12000, 0, 0, 0, 9000)
+                veh.mav.sys_status_send(0, 0, 0, 0, 15800, 0, 77, 0, 0, 0, 0, 0, 0)
+            try:
+                data = sock.recv(4096)
+            except OSError:
+                continue
+            for m in veh.mav.parse_buffer(data) or []:
+                if m.get_type() == "RC_CHANNELS_OVERRIDE":
+                    got["rc"] = (m.chan1_raw, m.chan3_raw)
+                elif m.get_type() == "COMMAND_LONG" and m.command == 400:
+                    got["arm"] = m.param1 == 1
+    th = threading.Thread(target=vehicle, daemon=True)
+    th.start()
+    try:
+        deadline = time.time() + 8
+        ch = [1500] * 16
+        ch[0], ch[2] = 1600, 1300
+        while time.time() < deadline and not (got["rc"] and got["arm"] and be.read_telemetry().get("lat")):
+            be.send(ch, True)
+            time.sleep(0.02)
+        assert got["rc"] == (1600, 1300), (be.status, got, be.read_telemetry())
+        assert got["arm"] is True
+        t = be.read_telemetry()
+        assert t["lat"] == pytest.approx(40.1) and t["alt"] == 12.0 and t["voltage"] == 15.8 and t["heading"] == 90
+        time.sleep(0.4)
+        assert be.read_telemetry().get("vehicle_armed") is True
+    finally:
+        stop.set()
+        be.close()
+        th.join(2)
+        sock.close()
+
+
+def test_tello_backend_commands():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.settimeout(0.5)
+    be = make_backend("tello", ip="127.0.0.1", port=srv.getsockname()[1], video=False)
+    be.connect()
+    try:
+        seen = []
+        ch = [1500] * 16
+        ch[1], ch[2] = 2000, 1250                       # forward, descend
+        be.send(ch, False)
+        time.sleep(0.06)
+        be.send(ch, True)                               # arm -> takeoff
+        for _ in range(6):
+            try:
+                seen.append(srv.recvfrom(1024)[0].decode())
+            except socket.timeout:
+                break
+        assert seen[0] == "command"
+        assert "takeoff" in seen
+        assert "rc 0 100 -50 0" in seen
+        st = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        st.sendto(b"pitch:0;roll:0;yaw:45;vgx:30;vgy:40;vgz:0;templ:40;temph:42;tof:10;h:120;bat:76;time:3;",
+                  ("127.0.0.1", 8890))
+        st.close()
+        time.sleep(0.6)
+        t = be.read_telemetry()
+        assert t["battery_pct"] == 76 and t["alt"] == 1.2 and t["speed"] == 5.0
+    finally:
+        be.close()
+        srv.close()

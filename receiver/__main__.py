@@ -74,6 +74,9 @@ def main(argv=None):
     ap.add_argument("--config", help="path to a feeds.yaml")
     ap.add_argument("--list", action="store_true", help="list feeds and exit")
     args = ap.parse_args(argv)
+    if argv is None:
+        from .video_env import relaunch_with_video_env
+        relaunch_with_video_env("receiver")
 
     feeds, order, active = load_feeds(args.config)
     if args.list:

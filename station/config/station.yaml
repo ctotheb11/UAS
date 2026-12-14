@@ -1,0 +1,16 @@
+# UAS Ground Station settings.
+# Your own position goes in local.yaml next to this file (kept out of git), e.g.
+#   home: {lat: 40.712800, lon: -74.006000}
+# or press "Home = my aircraft" on the Detect tab while your aircraft has GPS.
+home: null
+
+start_tab: fly                # fly | video | rf | detect
+
+scanner:
+  port: null                  # ESP32 RF scanner COM port; null = find it automatically
+  enabled: true
+
+adsb:                         # manned aircraft: dump1090 / readsb "SBS" output
+  host: 127.0.0.1
+  port: 30003
+  enabled: true

@@ -1,0 +1,24 @@
+# Game controllers and RC transmitters (USB joystick mode).
+# The first profile whose `match` text appears in the controller's name is used.
+# Axis/button numbers: plug the controller in, open the Fly tab of the ground
+# station, and move each stick: the "STICKS" panel shows every axis live.
+deadzone: 0.08
+
+profiles:
+  rc_transmitter:
+    # EdgeTX/OpenTX radios in "USB Joystick (HID)" mode. Channels map to axes in
+    # order, so with AETR channel order: CH1 roll, CH2 pitch, CH3 throttle, CH4 yaw.
+    match: [edgetx, opentx, radiomaster, jumper, frsky, tbs, betafpv, "rc joystick", "flysky"]
+    axes: {roll: 0, pitch: 1, throttle: 2, yaw: 3}
+    invert: {pitch: false, throttle: false}
+    # Arm switch on CH5 (axis 4): flipping it arms/disarms (still refused if throttle is up).
+    arm_axis: 4
+    arm_threshold: 0.5
+
+  gamepad:
+    # Xbox-style controller, "mode 2": left stick = throttle (spring-centered:
+    # push up to raise throttle) + yaw, right stick = pitch + roll.
+    match: [""]
+    axes: {yaw: 0, throttle_rate: 1, roll: 2, pitch: 3}
+    invert: {throttle_rate: true, pitch: true}
+    buttons: {arm_toggle: 7, disarm: 6, throttle_cut: 1, model_next: 3}   # Start, Back, B, Y

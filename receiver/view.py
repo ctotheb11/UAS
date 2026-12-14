@@ -24,7 +24,7 @@ _surf_cache = {}   # id(source) -> (seq, native surface)
 def _font(size, bold=False):
     k = (size, bold)
     if k not in _fonts:
-        _fonts[k] = pygame.font.SysFont("dejavusansmono", size, bold=bold)
+        _fonts[k] = pygame.font.SysFont("consolas,dejavusansmono,menlo,couriernew", size, bold=bold)
     return _fonts[k]
 
 

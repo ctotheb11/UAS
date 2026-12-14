@@ -1,5 +1,12 @@
 # UAS
 
+> **Start here: the UAS Ground Station** (`python -m station`, or double-click
+> `UAS Ground Station.bat` on Windows) puts everything below in one window,
+> in four tabs: **FLY** (any aircraft in the fleet, keyboard/gamepad/RC transmitter, with its video),
+> **VIDEO** (every feed), **RF** (live interference picture + the full RF survey)
+> and **DETECT** (Remote ID drones, ADS-B aircraft and your own aircraft on one
+> offline map). See [`docs/ground_station.md`](docs/ground_station.md).
+
 A build-it-yourself uncrewed aircraft ecosystem: one laptop **keyboard cockpit**
 that flies a whole fleet — from a Wi-Fi toy drone to custom ELRS 2.4 GHz and
 900 MHz builds, micro to macro — plus the firmware and (later) printed parts.
@@ -14,7 +21,9 @@ Keyboard ─► Cockpit (channels + HUD + model profiles)
                 │
                 ├─ dummy          → no hardware, for tuning the feel
                 ├─ skyrider_wifi  → UDP to the Sky Rider Eagle 3 Pro you own
-                └─ esp32_bridge   → USB → ESP32 → ELRS 2.4/900 module → aircraft
+                ├─ esp32_bridge   → USB → ESP32 → ELRS 2.4/900 module → aircraft
+                ├─ mavlink        → ArduPilot / PX4 (telemetry radio or UDP)
+                └─ tello          → DJI/Ryze Tello SDK over its Wi-Fi
 
 Aircraft video ─► Receiver (live view + grid + record/snapshot, one window)
                 │
@@ -28,7 +37,8 @@ Aircraft video ─► Receiver (live view + grid + record/snapshot, one window)
 
 | Path | What |
 |---|---|
-| `cockpit/` | The Python keyboard cockpit (HUD, input engine, backends, profiles) |
+| `station/` | **The ground station**: one tabbed window for flying, video, RF and detection |
+| `cockpit/` | The Python keyboard cockpit (HUD, input engine, backends, profiles; gamepad/RC transmitter in `sticks.py`) |
 | `cockpit/backends/` | Pluggable output transports (`dummy`, `skyrider_wifi`, `esp32_bridge`) |
 | `cockpit/config/` | `models.yaml` (aircraft profiles) and `keymap.yaml` (key bindings) |
 | `receiver/` | The video receiver: live view from any aircraft's video link |
@@ -36,6 +46,8 @@ Aircraft video ─► Receiver (live view + grid + record/snapshot, one window)
 | `receiver/config/feeds.yaml` | One feed per aircraft video link |
 | `tools/send_test_stream.py` | Synthetic H.264/H.265 sender to test the receiver without hardware |
 | `firmware/esp32_crsf_bridge/` | ESP32 sketch: USB channel frames → CRSF → ELRS module(s), band-switched |
+| `rf_survey/` | RF interference survey (Wi-Fi, Bluetooth, ESP32 scanner, RTL-SDR) with graded HTML reports; the ESP32 scanner firmware also decodes drone Remote ID |
+| `tests/` | Ground station tests (`python -m pytest -q tests`); the survey has its own in `rf_survey/tests` |
 | `docs/` | How-tos (e.g. decoding the Sky Rider packets) |
 
 ## Quick start (no hardware)

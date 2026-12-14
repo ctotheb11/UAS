@@ -22,7 +22,7 @@ models:
   micro24:
     name: "2.4 GHz Micro Quad (ELRS)"
     backend: esp32_bridge
-    backend_opts: {port: "/dev/ttyUSB0", baud: 921600, band: 0}   # band 0 = 2.4
+    backend_opts: {port: "COM4", baud: 921600, band: 0}   # band 0 = 2.4. Windows: COMn (Device Manager > Ports); Linux: /dev/ttyUSB0
     channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4, arm: 5, mode: 6}
     rates: {rpy_rate: 1.0, expo: 0.35, throttle_rate: 1.0, axis_slew: 9.0}
     arm_requires_throttle_low: true
@@ -30,7 +30,35 @@ models:
   longrange900:
     name: "900 MHz Long Range (ELRS)"
     backend: esp32_bridge
-    backend_opts: {port: "/dev/ttyUSB0", baud: 921600, band: 1}   # band 1 = 900
+    backend_opts: {port: "COM4", baud: 921600, band: 1}   # band 1 = 900. Same bridge, other module
     channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4, arm: 5, mode: 6}
     rates: {rpy_rate: 0.9, expo: 0.30, throttle_rate: 0.8, axis_slew: 7.0}
     arm_requires_throttle_low: true
+
+  tello:
+    name: "DJI/Ryze Tello (Wi-Fi SDK)"
+    # Join the PC to the TELLO-xxxxxx Wi-Fi first. Arm = take off, disarm = land.
+    backend: tello
+    backend_opts: {ip: "192.168.10.1", port: 8889, video: true}
+    channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4}
+    rates: {rpy_rate: 0.6, expo: 0.2, throttle_rate: 1.0, axis_slew: 6.0}
+    throttle_style: centered          # up = climb, release = hold height, down = descend
+
+  ardupilot:
+    name: "ArduPilot (MAVLink telemetry radio)"
+    # SiK / ELRS-MAVLink radio on a COM port, or "udpin:0.0.0.0:14550" for a Wi-Fi
+    # link or Mission Planner/QGC forwarding. Flight modes come from the vehicle's
+    # own mode channel (CH5 by default), set with keys 1/2/3.
+    backend: mavlink
+    backend_opts: {connection: "COM5", baud: 57600, flavor: ardupilot, rate_hz: 25}
+    channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4, mode: 5}
+    rates: {rpy_rate: 0.8, expo: 0.3, throttle_rate: 0.8, axis_slew: 7.0}
+    arm_requires_throttle_low: true
+
+  px4:
+    name: "PX4 (MAVLink over UDP)"
+    backend: mavlink
+    backend_opts: {connection: "udpin:0.0.0.0:14550", flavor: px4, rate_hz: 25}
+    channel_map: {roll: 1, pitch: 2, throttle: 3, yaw: 4}
+    rates: {rpy_rate: 0.8, expo: 0.3, throttle_rate: 0.8, axis_slew: 7.0}
+    throttle_style: centered          # PX4 position/altitude modes: center = hold

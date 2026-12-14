@@ -14,6 +14,8 @@ import threading
 import time
 from typing import Callable, Optional
 
+from .remoteid import RemoteIdTracker
+
 BAUD = 460800
 BUSY_DBM = -75          # a 1 MHz slice counts as "in use" in a sweep when at or above this
 START_MHZ, STEPS = 2400, 84
@@ -61,8 +63,11 @@ def _int(v: str) -> int:
 
 
 class ScannerCollector:
-    def __init__(self, port: Optional[str] = None) -> None:
+    def __init__(self, port: Optional[str] = None, exclude_ports: Optional[Callable[[], set]] = None) -> None:
         self.requested_port = port
+        # Ports never to open (opening a port resets the ESP32 on it, e.g. a flight-control bridge).
+        self.exclude_ports = exclude_ports or (lambda: set())
+        self.remote_id = RemoteIdTracker()
         self.port = ""
         self.device = ""
         self.cc2500: Optional[bool] = None  # None until the firmware says
@@ -130,6 +135,9 @@ class ScannerCollector:
                 with self.lock:
                     d = self.rid_wifi.setdefault(mac, {"mac": mac, "channel": ch, "rssi_max": rssi})
                     d["rssi_max"] = max(d["rssi_max"], rssi)
+                return True
+            if kind == "RM" and len(parts) >= 5:
+                self.remote_id.feed(parts[1], parts[2], _int(parts[3]), parts[4])
                 return True
             if kind == "B" and len(parts) >= 4:
                 window, adv = _int(parts[1]), _int(parts[2])
@@ -201,6 +209,8 @@ class ScannerCollector:
 
     def _open(self, stop: Optional[threading.Event] = None, attempts: int = 4):
         ports = [(self.requested_port, "requested port")] if self.requested_port else candidate_ports()
+        skip = {p.upper() for p in self.exclude_ports()}
+        ports = [(d, n) for d, n in ports if d.upper() not in skip]
         if not ports:
             raise ScannerNotFound("2.4 GHz scanner (ESP32) not plugged in.")
         reasons: dict[str, str] = {}

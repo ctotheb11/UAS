@@ -30,6 +30,10 @@ class Model:
     channel_map: dict = field(default_factory=dict)  # name -> 1-based channel
     rates: Rates = field(default_factory=Rates)
     arm_requires_throttle_low: bool = True
+    # latched: throttle holds where you leave it (multirotor/ELRS/MAVLink manual).
+    # centered: throttle springs back to the middle = "hold height" (Tello-style
+    # drones and MAVLink position/altitude modes take climb/descend commands).
+    throttle_style: str = "latched"
 
 
 def load_models(path: str | None = None):
@@ -46,6 +50,7 @@ def load_models(path: str | None = None):
             channel_map=m.get("channel_map", {}),
             rates=Rates(**(m.get("rates", {}) or {})),
             arm_requires_throttle_low=m.get("arm_requires_throttle_low", True),
+            throttle_style=m.get("throttle_style", "latched"),
         )
     order = list(models.keys())
     active = data.get("active", order[0])
