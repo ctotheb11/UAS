@@ -30,7 +30,7 @@ def _fmt_d(m):
     return f"{m:.0f} m" if m < 1000 else f"{m / 1000:.1f} km"
 
 
-def draw_detect(surf, drones, aircraft, own, home, adsb_status, buttons, offset, rid_note=""):
+def draw_detect(surf, drones, aircraft, own, home, adsb_status, buttons, offset, rid_note="", esp_ok=True):
     W, H = surf.get_size()
     x = 12
     x = buttons["home_own"].draw(surf, (x, 6), offset) + 8
@@ -115,7 +115,14 @@ def draw_detect(surf, drones, aircraft, own, home, adsb_status, buttons, offset,
     inner = panel(surf, (lx, top, lw, h_rid - 6), f"Drones broadcasting Remote ID ({len(drones)})", rid_note)
     y = inner.y
     if not drones:
-        text(surf, "none heard (needs the ESP32 scanner, firmware 2.2)", (inner.x, y), DIM, 13)
+        if esp_ok:
+            text(surf, "No drones broadcasting Remote ID nearby.", (inner.x, y), DIM, 13)
+            text(surf, "Listening on Wi-Fi and Bluetooth; one appears here (and alerts) the", (inner.x, y + 17),
+                 DIM, 12, maxw=inner.w)
+            text(surf, "moment it's heard.", (inner.x, y + 32), DIM, 12)
+        else:
+            text(surf, "No ESP32 scanner: plug it in (USB) to hear drones'", (inner.x, y), AMBER, 13, maxw=inner.w)
+            text(surf, "Remote ID (firmware 2.2 or later).", (inner.x, y + 17), AMBER, 13, maxw=inner.w)
     for d in drones:
         if y > inner.bottom - 40:
             break
@@ -149,7 +156,13 @@ def draw_detect(surf, drones, aircraft, own, home, adsb_status, buttons, offset,
     inner = panel(surf, (lx, top + h_rid, lw, H - top - h_rid - 8), f"Manned aircraft, ADS-B ({len(aircraft)})")
     y = inner.y
     if not aircraft:
-        text(surf, "none (needs dump1090 running on the RTL-SDR)", (inner.x, y), DIM, 13)
+        if "connected" in adsb_status and "dis" not in adsb_status:
+            text(surf, "No aircraft in range right now.", (inner.x, y), DIM, 13)
+        else:
+            for i, ln in enumerate(("To see manned aircraft: plug in the RTL-SDR and run dump1090",
+                                    "with --net (see docs/ground_station.md). The RTL-SDR does one",
+                                    "job at a time: stop the RF sweep / 433 decoder first.")):
+                text(surf, ln, (inner.x, y + i * 17), DIM, 12, maxw=inner.w)
     text(surf, "flight     alt ft   kt  dist", (inner.x, y), DIM, 12) if aircraft else None
     y += 16
     for a in aircraft:

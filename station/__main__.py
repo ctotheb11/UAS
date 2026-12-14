@@ -13,6 +13,12 @@ Tabs (click them, or Ctrl+1..5):
 
 Flying keys work on every tab (Backspace always disarms). On the VIDEO tab,
 Tab / 1-9 / G / R / P / F / H drive the video instead of the aircraft.
+
+The strip at the bottom shows what's connected on every tab. Alerts (drones,
+trackers that stay close, busy channels) pop up at the top with a sound.
+Ctrl+M mutes, Ctrl+= / Ctrl+- change the text size. The tab, video layout,
+map range, window size and devices marked as yours are remembered
+(station/config/ui_state.yaml).
 """
 
 from __future__ import annotations
@@ -37,15 +43,21 @@ from receiver import view
 from receiver.__main__ import Manager, REC_DIR, SNAP_DIR
 
 from .adsb import AdsbClient
+from .alerts import Alerts, LEVEL_COL
 from .detect import draw_detect, RANGES
-from .identify_tab import draw_identify
+from .history import History
+from .identify_tab import IdentifyView, current_lists, heard_now
 from .fly import draw_fly
 from .rf import RfService, draw_rf
-from .ui import BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, PANEL, text, Button
+from .state import UiState, SCALES
+from .ui import BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, PANEL, text, Button, dot, fmt_age
 
 TABS = ["fly", "video", "rf", "identify", "detect"]
 TAB_LABELS = {"fly": "FLY", "video": "VIDEO", "rf": "RF", "identify": "IDENTIFY", "detect": "DETECT"}
 BAR_H = 38
+STRIP_H = 24
+BANNER_H = 32
+OFF_COL = (90, 96, 104)
 LOOP_HZ = 60
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
 VIDEO_KEYS = {pygame.K_TAB, pygame.K_g, pygame.K_r, pygame.K_p, pygame.K_f, pygame.K_h,
@@ -91,13 +103,27 @@ class Station:
         self.backend = self._open_backend(self.model)
         self.sticks = Sticks()
 
+        self.state = UiState()
         self.feeds, self.feed_order, vactive = load_feeds()
         self.vidx = self.feed_order.index(vactive)
-        self.grid = False
-        self.overlay = True
+        if 0 < (self.state["video_index"] or 0) < len(self.feed_order):
+            self.vidx = self.state["video_index"]
+        self.grid = bool(self.state["grid"])
+        self.overlay = bool(self.state["overlay"])
         self.mgr = Manager(self.feeds, self.feed_order)
 
-        self.tab = args.tab or self.cfg.get("start_tab", "fly")
+        saved_tab = self.state["tab"] if self.state["tab"] in TABS else None
+        self.tab = args.tab or saved_tab or self.cfg.get("start_tab", "fly")
+        self.scale = self.state["scale"] if self.state["scale"] in SCALES else 1.0
+        self.eff_scale = 1.0          # what's actually used: never squeezes the layout below 1000x600
+        self.history = History()
+        self.alerts = Alerts()
+        self.alerts.sound = bool(self.state["sound"])
+        self.idv = IdentifyView()
+        self.show_alerts = False
+        self.strip_rects = {}
+        self.banner_rect = pygame.Rect(0, 0, 0, 0)
+        self.alert_box = pygame.Rect(0, 0, 0, 0)
         h = self.cfg.get("home")
         self.home = (float(h["lat"]), float(h["lon"])) if h and h.get("lat") is not None else None
 
@@ -119,7 +145,7 @@ class Station:
             "home_own": Button("Home = my aircraft", "home_own"),
             "range": Button("Range", "range"),
         }
-        self.buttons["range"].value = None
+        self.buttons["range"].value = self.state["range_m"] if self.state["range_m"] in RANGES else None
         self.tab_rects = {}
         self.quit_armed_at = 0.0
         self.fullscreen = False
@@ -206,7 +232,7 @@ class Station:
         elif ev.key == pygame.K_f:
             self.fullscreen = not self.fullscreen
             pygame.display.set_mode((0, 0), pygame.FULLSCREEN) if self.fullscreen else \
-                pygame.display.set_mode((1280, 800), pygame.RESIZABLE)
+                pygame.display.set_mode(tuple(self.state["window"]), pygame.RESIZABLE)
         elif ev.key == pygame.K_r and src:
             if src.recording:
                 src.stop_recording()
@@ -226,9 +252,26 @@ class Station:
                 self.flash("no picture to snapshot")
 
     def click(self, pos):
+        if self.show_alerts:
+            if not self.alert_box.collidepoint(pos):
+                self.show_alerts = False
+            return
+        if self.banner_rect.collidepoint(pos):
+            self.alerts.dismiss()
+            return
+        for name, r in self.strip_rects.items():
+            if r.collidepoint(pos):
+                self.strip_click(name)
+                return
         for t, r in self.tab_rects.items():
             if r.collidepoint(pos):
-                self.tab = t
+                self.set_tab(t)
+                return
+        if self.tab == "identify" and self.rf:
+            msg = self.idv.click(pos, self.state)
+            if msg is not None:
+                if msg:
+                    self.flash(msg, 4)
                 return
         on_tab = {"rf": ("sdr_stop" if self.rf and self.rf.sdr is not None else "sdr_start", "rf_reset", "survey"),
                   "identify": ("vendors", "ism_stop" if self.rf and self.rf.ism.running else "ism_start"),
@@ -262,21 +305,70 @@ class Station:
                     self.flash("the selected aircraft has no GPS position")
             elif name == "range":
                 b.value = RANGES[(RANGES.index(b.value) + 1) % len(RANGES)]
+                self.state["range_m"] = b.value
             return
+
+    def set_tab(self, t):
+        self.tab = t
+        self.held.clear()
+        self.state["tab"] = t
+
+    def strip_click(self, name):
+        if name == "alerts":
+            self.show_alerts = True
+            self.alerts.read_all()
+        elif name == "sound":
+            self.toggle_sound()
+        elif name == "scale":
+            self.change_scale(+1, wrap=True)
+        elif name in ("esp32", "rtl", "adsb"):
+            self.set_tab("rf" if name != "adsb" else "detect")
+        elif name == "video":
+            self.set_tab("video")
+
+    def toggle_sound(self):
+        self.alerts.sound = not self.alerts.sound
+        self.state["sound"] = self.alerts.sound
+        self.flash("alert sound " + ("on" if self.alerts.sound else "muted (Ctrl+M)"))
+
+    def change_scale(self, step, wrap=False):
+        i = SCALES.index(self.scale) + step
+        i = i % len(SCALES) if wrap else max(0, min(len(SCALES) - 1, i))
+        self.scale = SCALES[i]
+        self.state["scale"] = self.scale
+        self.flash(f"text size {int(self.scale * 100)}%  (Ctrl+= / Ctrl+-)" +
+                   ("  - make the window bigger or fullscreen (F on VIDEO) for the full size"
+                    if self.scale > 1 and self.scale > self.eff_scale + 0.01 else ""), 5)
 
     def handle(self, ev) -> bool:
         if ev.type == pygame.QUIT:
             return not self.try_quit()
         if ev.type == pygame.VIDEORESIZE and not self.fullscreen:
-            pygame.display.set_mode((max(1000, ev.w), max(640, ev.h)), pygame.RESIZABLE)
+            size = (max(1000, ev.w), max(640, ev.h))
+            pygame.display.set_mode(size, pygame.RESIZABLE)
+            self.state["window"] = list(size)
         elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
-            self.click(ev.pos)
+            self.click((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
         elif ev.type == pygame.KEYDOWN:
-            if ev.mod & pygame.KMOD_CTRL and pygame.K_1 <= ev.key <= pygame.K_5:
-                self.tab = TABS[ev.key - pygame.K_1]
-                self.held.clear()
-                return True
+            if ev.mod & pygame.KMOD_CTRL:
+                if pygame.K_1 <= ev.key <= pygame.K_5:
+                    self.set_tab(TABS[ev.key - pygame.K_1])
+                    return True
+                if ev.key == pygame.K_m:
+                    self.toggle_sound()
+                    return True
+                if ev.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
+                    self.change_scale(+1)
+                    return True
+                if ev.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                    self.change_scale(-1)
+                    return True
             if ev.key == pygame.K_ESCAPE:
+                if self.show_alerts:
+                    self.show_alerts = False
+                    return True
+                if self.tab == "identify" and self.idv.escape():
+                    return True
                 return not self.try_quit()
             action = self.code2action.get(ev.key)
             if action == "disarm":                       # always, on every tab
@@ -308,6 +400,18 @@ class Station:
         ok = self.backend.send(self.eng.channels_us(), self.eng.armed)
         return ok
 
+    def tick(self):
+        """Background bookkeeping, once per frame (the work happens every 2 s)."""
+        if self.rf and self.history.due():
+            nets, talk, ble = current_lists(self.rf, self.state.mine_set())
+            snap = self.rf.snapshot()
+            self.history.sample(snap, heard_now(nets, talk, ble))
+            self.alerts.check(self.rf.tracker.drones(), nets, ble, snap, self.history, self.state.mine_set())
+        self.state["grid"] = self.grid
+        self.state["video_index"] = self.vidx
+        self.state["overlay"] = self.overlay
+        self.state.maybe_save()
+
     def video_sources(self):
         wanted = []
         if self.tab == "video":
@@ -327,12 +431,12 @@ class Station:
         self.tab_rects = {}
         for i, t in enumerate(TABS):
             label = f"{TAB_LABELS[t]}"
-            w = 96
+            w = 128
             r = pygame.Rect(x, 5, w, BAR_H - 10)
             sel = t == self.tab
             pygame.draw.rect(screen, BLUE if sel else BG, r, border_radius=6)
-            text(screen, label, (r.centerx, r.y + 6), FG if sel else DIM, 15, True, center=True)
-            text(screen, f"^{i + 1}", (r.right - 4, r.y + 15), FG if sel else GRID, 10, right=True)
+            text(screen, label, (r.x + 10, r.y + 6), FG if sel else DIM, 15, True)
+            text(screen, f"Ctrl{i + 1}", (r.right - 7, r.y + 9), FG if sel else OFF_COL, 11, right=True)
             self.tab_rects[t] = r
             x += w + 6
         armed = self.eng.armed
@@ -341,16 +445,126 @@ class Station:
         x -= text(screen, tag, (x, 9), RED if armed else DIM, 17, True, right=True) + 14
         status = self.backend.status + ("" if ok else "  [SEND FAIL]")
         text(screen, f"{self.model.name}  |  {status}", (x, 11), AMBER if not ok else FG, 13, right=True,
-             maxw=x - 470)
+             maxw=x - 8 - (8 + 134 * len(TABS)))
+
+    def statuses(self, ok):
+        """(name, label, colour) for the strip at the bottom."""
+        out = []
+        rf = self.rf
+        if rf is None:
+            out.append(("esp32", "ESP32 off", OFF_COL))
+        else:
+            out.append(("esp32", "ESP32" if rf.scanner_live else "ESP32 not found",
+                        GREEN if rf.scanner_live else AMBER))
+            if rf.ism.running:
+                out.append(("rtl", f"RTL-SDR: 433/915 decoder ({rf.ism.messages})", GREEN))
+            elif rf.sdr is not None:
+                live = rf.sdr.last_data_t is not None and time.monotonic() - rf.sdr.last_data_t < 30
+                out.append(("rtl", "RTL-SDR sweep" if live else "RTL-SDR starting", GREEN if live else AMBER))
+            else:
+                bad = "stopped" in rf.ism.status or ("RTL-SDR:" in rf.sdr_status and "off" not in rf.sdr_status)
+                out.append(("rtl", "RTL-SDR not found" if bad else "RTL-SDR off", AMBER if bad else OFF_COL))
+        if self.adsb:
+            st = self.adsb.status
+            con = "connected" in st and "dis" not in st
+            out.append(("adsb", f"ADS-B ({len(self.adsb.aircraft())})" if con else "ADS-B off",
+                        GREEN if con else OFF_COL))
+        srcs = [s for s in self.mgr.sources.values() if s]
+        live = sum(1 for s in srcs if s.status == "live")
+        out.append(("video", f"video {live} live" if live else ("video: no signal" if srcs else "video off"),
+                    GREEN if live else AMBER if srcs else OFF_COL))
+        bs = self.backend.status.lower()
+        if not ok:
+            out.append(("link", "aircraft link: SEND FAIL", RED))
+        elif "no hardware" in bs:
+            out.append(("link", "aircraft: simulator", OFF_COL))
+        else:
+            bad = any(w in bs for w in ("lost", "no ", "error", "refused", "waiting"))
+            out.append(("link", "aircraft link", AMBER if bad else GREEN))
+        return out
+
+    def draw_strip(self, screen, ok):
+        W, H = screen.get_size()
+        y = H - STRIP_H
+        pygame.draw.rect(screen, PANEL, (0, y, W, STRIP_H))
+        pygame.draw.line(screen, GRID, (0, y), (W, y))
+        self.strip_rects = {}
+        x = 10
+        for name, label, col in self.statuses(ok):
+            dot(screen, (x + 5, y + 12), col)
+            w = text(screen, label, (x + 14, y + 5), FG if col not in (OFF_COL,) else DIM, 12)
+            self.strip_rects[name] = pygame.Rect(x, y, w + 18, STRIP_H)
+            x += w + 30
+        # right side: alerts, sound, text size
+        rx = W - 10
+        for name, label, col in (
+                ("scale", f"text {int(self.scale * 100)}%", DIM),
+                ("sound", "sound on" if self.alerts.sound else "muted", DIM if self.alerts.sound else AMBER),
+                ("alerts", f"{self.alerts.unread} new alert" + ("s" if self.alerts.unread != 1 else "")
+                 if self.alerts.unread else f"alerts ({len(self.alerts.log)})",
+                 AMBER if self.alerts.unread else DIM)):
+            w = text(screen, label, (rx, y + 5), col, 12, bold=name == "alerts" and bool(self.alerts.unread),
+                     right=True)
+            self.strip_rects[name] = pygame.Rect(rx - w - 6, y, w + 12, STRIP_H)
+            rx -= w + 22
         msg = self.flash_msg if time.time() < self.flash_until else ""
-        return msg
+        if msg:
+            mx = x + 10
+            pygame.draw.rect(screen, (10, 30, 18), (mx - 6, y + 1, rx - mx, STRIP_H - 1))
+            text(screen, msg, (mx, y + 5), GREEN, 13, maxw=rx - mx - 12)
+
+    def draw_banner(self, screen, y):
+        a = self.alerts.banner()
+        if not a:
+            self.banner_rect = pygame.Rect(0, 0, 0, 0)
+            return 0
+        W = screen.get_width()
+        col = LEVEL_COL.get(a.level, AMBER)
+        r = pygame.Rect(0, y, W, BANNER_H)
+        pygame.draw.rect(screen, tuple(c // 4 for c in col), r)
+        pygame.draw.rect(screen, col, (0, y, 6, BANNER_H))
+        text(screen, {"drone": "DRONE", "tracker": "TRACKER", "busy": "INTERFERENCE"}.get(a.level, "ALERT"),
+             (16, y + 7), col, 15, True)
+        text(screen, a.msg, (150, y + 8), FG, 14, maxw=W - 330)
+        text(screen, "click to dismiss", (W - 12, y + 9), DIM, 12, right=True)
+        self.banner_rect = r
+        return BANNER_H
+
+    def draw_alert_list(self, screen):
+        W, H = screen.get_size()
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 150))
+        screen.blit(shade, (0, 0))
+        bw, bh = min(760, W - 80), min(460, H - 120)
+        box = pygame.Rect((W - bw) // 2, (H - bh) // 2, bw, bh)
+        pygame.draw.rect(screen, PANEL, box, border_radius=10)
+        pygame.draw.rect(screen, BLUE, box, 1, border_radius=10)
+        self.alert_box = box
+        text(screen, "Alerts this session", (box.x + 18, box.y + 14), FG, 18, True)
+        text(screen, "Esc or click outside to close", (box.right - 18, box.y + 18), DIM, 12, right=True)
+        y = box.y + 48
+        now = time.time()
+        if not self.alerts.log:
+            text(screen, "None yet. Drones, trackers that stay close and busy channels show up here.",
+                 (box.x + 18, y), DIM, 13)
+        for a in reversed(self.alerts.log):
+            if y + 20 > box.bottom - 10:
+                break
+            col = LEVEL_COL.get(a.level, AMBER)
+            dot(screen, (box.x + 24, y + 8), col)
+            text(screen, f"{fmt_age(now - a.t)} ago", (box.x + 36, y), DIM, 12)
+            text(screen, a.msg, (box.x + 130, y), FG, 13, maxw=bw - 150)
+            y += 21
 
     def draw(self, screen, ok):
-        msg = self.draw_bar(screen, ok)
+        screen.fill(BG)
+        self.draw_bar(screen, ok)
         W, H = screen.get_size()
-        body = screen.subsurface((0, BAR_H, W, H - BAR_H - (22 if msg else 0)))
+        bh = self.draw_banner(screen, BAR_H)
+        top = BAR_H + bh
+        body = screen.subsurface((0, top, W, H - top - STRIP_H))
         body.fill(BG)
-        off = (0, BAR_H)
+        off = (0, top)
         if self.tab == "fly":
             k = self.model.key
             draw_fly(body, self.eng, self.model, self.backend.read_telemetry(), self.backend.status, "",
@@ -365,12 +579,12 @@ class Station:
                                  self.overlay, "")
         elif self.tab == "rf":
             if self.rf:
-                draw_rf(body, self.rf, self.buttons, off)
+                draw_rf(body, self.rf, self.buttons, off, self.history)
             else:
                 text(body, "RF scanner disabled in station/config/station.yaml", (20, 20), DIM, 15)
         elif self.tab == "identify":
             if self.rf:
-                draw_identify(body, self.rf, self.buttons, off)
+                self.idv.draw(body, self.rf, self.buttons, off, self.state, self.history)
             else:
                 text(body, "RF scanner disabled in station/config/station.yaml", (20, 20), DIM, 15)
         elif self.tab == "detect":
@@ -380,12 +594,14 @@ class Station:
             own = dict(t, name=self.model.name) if t.get("lat") is not None else None
             draw_detect(body, drones, aircraft, own, self.home,
                         self.adsb.status if self.adsb else "ADS-B off", self.buttons, off,
-                        rid_note=f"{self.rf.tracker.messages} msgs" if self.rf else "")
-        if msg:
-            pygame.draw.rect(screen, (10, 30, 18), (0, H - 22, W, 22))
-            text(screen, msg, (10, H - 19), GREEN, 14, maxw=W - 20)
+                        rid_note=f"{self.rf.tracker.messages} msgs" if self.rf else "",
+                        esp_ok=bool(self.rf and self.rf.scanner_live))
+        self.draw_strip(screen, ok)
+        if self.show_alerts:
+            self.draw_alert_list(screen)
 
     def close(self):
+        self.state.save()
         try:
             self.eng.disarm()
             self.backend.send(self.eng.channels_us(), False)
@@ -413,10 +629,12 @@ def main(argv=None):
     pygame.display.init()
     pygame.font.init()
     pygame.joystick.init()
-    screen = pygame.display.set_mode((1280, 800), pygame.RESIZABLE)
+    w, h = UiState()["window"] or (1280, 800)
+    pygame.display.set_mode((max(1000, int(w)), max(640, int(h))), pygame.RESIZABLE)
     pygame.display.set_caption("UAS Ground Station")
     clock = pygame.time.Clock()
     st = Station(args)
+    canvas = None
 
     running, last, n = True, time.perf_counter(), 0
     try:
@@ -427,8 +645,20 @@ def main(argv=None):
                 if not st.handle(ev):
                     running = False
             ok = st.fly_step(dt)
+            st.tick()
             st.video_sources()
-            st.draw(pygame.display.get_surface(), ok)
+            win = pygame.display.get_surface()
+            st.eff_scale = max(1.0, min(st.scale, win.get_width() / 1000, win.get_height() / 600))
+            if st.eff_scale < 1.01:
+                st.eff_scale = 1.0
+            if st.eff_scale == 1.0:
+                st.draw(win, ok)
+            else:                                   # draw smaller, then enlarge: bigger text, same layout
+                size = (int(win.get_width() / st.eff_scale), int(win.get_height() / st.eff_scale))
+                if canvas is None or canvas.get_size() != size:
+                    canvas = pygame.Surface(size)
+                st.draw(canvas, ok)
+                pygame.transform.smoothscale(canvas, win.get_size(), win)
             pygame.display.flip()
             clock.tick(LOOP_HZ)
             n += 1

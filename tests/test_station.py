@@ -296,3 +296,60 @@ def test_rtl_433_json():
     assert devs[0]["freq_mhz"] == 433.92
     assert describe(devs[0]["readings"]) == "temperature C 21.5  humidity 56"
     assert d.devices(now=1000.0) == []
+
+
+# ---------------------------------------------------------------- interface logic
+def test_network_groups():
+    from rfsurvey.identify import network_groups
+    rows = [dict(ssid="Office", bssid=f"00:11:22:33:44:0{i}", channel=c, rssi=r, secured=True, kind="network",
+                 what="network", vendor="Cisco Systems") for i, (c, r) in enumerate([(1, -70), (11, -60), (1, -80)])]
+    rows.append(dict(ssid="", bssid="AA:00:00:00:00:01", channel=6, rssi=-75, secured=True, kind="network",
+                     what="hidden network", vendor=""))
+    rows.append(dict(ssid="", bssid="AA:00:00:00:00:02", channel=6, rssi=-77, secured=True, kind="network",
+                     what="hidden network", vendor=""))
+    g = network_groups(rows)
+    office = next(x for x in g if x["ssid"] == "Office")
+    assert office["aps"] == 3 and office["channels"] == [1, 11] and office["rssi"] == -60
+    assert office["key"] == "wifi:Office" and office["vendor"] == "Cisco Systems"
+    assert sum(1 for x in g if not x["ssid"]) == 2          # hidden networks stay separate
+
+
+def test_ui_state_round_trip(tmp_path):
+    from station.state import UiState
+    p = tmp_path / "ui.yaml"
+    s = UiState(str(p))
+    assert s["scale"] == 1.0 and s["mine"] == []
+    s["tab"] = "identify"
+    assert s.toggle_mine("ble:AA") and s.is_mine("ble:AA")
+    s.save()
+    s2 = UiState(str(p))
+    assert s2["tab"] == "identify" and s2.is_mine("ble:AA")
+    assert not s2.toggle_mine("ble:AA")
+
+
+def test_history_and_alerts():
+    from station.history import History
+    from station.alerts import Alerts
+    h, a = History(), Alerts()
+    a.sound = False
+    snap = {"wifi": {"channels": [{"channel": 6, "busy_pct": 72.0}]}}
+    tracker = {"mac": "11:22:33:44:55:66", "kind": "tracker", "what": "Tile tracker", "rssi": -60, "mine": False}
+    for i in range(0, 700, 2):
+        h.sample(snap, {"ble:11:22:33:44:55:66": -60}, now=1000.0 + i)
+    assert h.present_for("ble:11:22:33:44:55:66", now=1698.0) >= 600
+    assert len(h.channel_series(6)) == 300 and h.channel_series(6)[-1] == 72.0
+    drone_net = {"ssid": "TELLO-ABC", "kind": "drone", "what": "Tello drone", "channel": 6, "rssi": -50,
+                 "mine": False}
+    drones = [{"mac": "AA", "uas_id": "1581F5TEST", "height_m": 40.0}]
+    a.check(drones, [drone_net], [tracker], snap, h, set(), now=1698.0)
+    levels = sorted(x.level for x in a.log)
+    assert levels == ["busy", "drone", "drone", "tracker"]
+    a.check(drones, [drone_net], [tracker], snap, h, set(), now=1700.0)
+    assert len(a.log) == 4                                   # each thing alerts once
+    assert a.banner(now=1700.0) is not None
+    a.dismiss()
+    assert a.banner() is None
+    b = Alerts()
+    b.sound = False
+    b.check([], [dict(drone_net, mine=True)], [], None, h, {"rid:1581F5TEST"})
+    assert not b.log                                         # your own devices never alert

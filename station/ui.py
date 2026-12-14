@@ -13,7 +13,8 @@ CYAN = (80, 210, 220)
 PURPLE = (180, 130, 240)
 
 __all__ = ["BG", "FG", "DIM", "GRID", "GREEN", "RED", "AMBER", "BLUE", "PANEL", "CYAN", "PURPLE",
-           "font", "text", "panel", "Button", "bar_color", "distance_bearing", "offset_m"]
+           "font", "text", "panel", "Button", "bar_color", "distance_bearing", "offset_m", "sparkline", "dot",
+           "fmt_age"]
 
 
 def text(surf, s, pos, col=FG, size=14, bold=False, right=False, center=False, maxw=None):
@@ -85,3 +86,45 @@ def offset_m(lat0, lon0, lat1, lon1):
     dy = (lat1 - lat0) * 111_320.0
     dx = (lon1 - lon0) * 111_320.0 * math.cos(math.radians((lat0 + lat1) / 2))
     return dx, dy
+
+
+def sparkline(surf, rect, values, lo=None, hi=None, col=BLUE, fill=True, baseline=None):
+    """A small line chart of `values` (None = gap) across `rect`, oldest on the left."""
+    r = pygame.Rect(rect)
+    vals = [v for v in values if v is not None]
+    if len(vals) < 2 or r.w < 4:
+        return
+    lo = min(vals) if lo is None else lo
+    hi = max(vals) if hi is None else hi
+    if hi - lo < 1e-9:
+        hi = lo + 1
+    n = len(values)
+    pts, runs = [], []
+    for i, v in enumerate(values):
+        if v is None:
+            if len(pts) > 1:
+                runs.append(pts)
+            pts = []
+            continue
+        x = r.x + int(i * (r.w - 1) / max(1, n - 1))
+        y = r.bottom - 1 - int((min(max(v, lo), hi) - lo) / (hi - lo) * (r.h - 1))
+        pts.append((x, y))
+    if len(pts) > 1:
+        runs.append(pts)
+    if baseline is not None:
+        by = r.bottom - 1 - int((baseline - lo) / (hi - lo) * (r.h - 1))
+        pygame.draw.line(surf, GRID, (r.x, by), (r.right, by))
+    for p in runs:
+        if fill:
+            dim = tuple(c // 3 for c in col)
+            pygame.draw.polygon(surf, dim, p + [(p[-1][0], r.bottom - 1), (p[0][0], r.bottom - 1)])
+        pygame.draw.lines(surf, col, False, p, 2 if r.h > 30 else 1)
+
+
+def dot(surf, pos, col, r=5):
+    pygame.draw.circle(surf, col, pos, r)
+
+
+def fmt_age(s):
+    s = int(s)
+    return f"{s} s" if s < 90 else f"{s // 60} min" if s < 5400 else f"{s / 3600:.1f} h"

@@ -86,7 +86,7 @@ def _video(screen, src, box, big=True):
 def _state(src, age):
     """(label, colour) for the link badge."""
     if src is None:
-        return "SOURCE ERROR", RED
+        return "NO VIDEO", RED
     if age is not None and age < STALE_S:
         return "LIVE", GREEN
     if age is not None:
@@ -107,6 +107,21 @@ def _center_card(screen, box, title, lines, col):
         cy += img.get_height() + 2
 
 
+def what_to_check(feed) -> str:
+    """One plain step to try when a feed shows no picture."""
+    o, k = feed.opts, feed.source
+    if k == "uvc":
+        return f"Plug in the USB video receiver (video device {o.get('device', 0)}) and power the video transmitter."
+    if k in ("udp", "rtp"):
+        return (f"Waiting for video on port {o.get('port', '?')}: is the drone on, connected, "
+                "and sending video to this PC?")
+    if k in ("rtsp", "http", "url"):
+        return f"Can't reach {o.get('url', 'the camera')}: is it on, and on the same network as this PC?"
+    if k == "file":
+        return f"Can't open the file {o.get('path', '')}."
+    return "Starting the test pattern..."
+
+
 def draw_single(screen, feed, src, idx, total, overlay, flash):
     W, H = screen.get_size()
     screen.fill(BG)
@@ -116,13 +131,12 @@ def draw_single(screen, feed, src, idx, total, overlay, flash):
     if age is None:
         lines = []
         if src is None:
-            lines.append("could not create this source; see the terminal")
+            lines.append("starting...")
         else:
-            lines.append(f"{feed.source}: {src.status}")
+            lines.append(what_to_check(feed))
+            lines.append(f"{feed.source}: {src.status}" + (f", retrying ({src.reconnects})" if src.reconnects else ""))
             if src.error:
-                lines.append(src.error)
-            if src.reconnects:
-                lines.append(f"retrying ({src.reconnects})")
+                lines.append(src.error[:90])
         if feed.notes:
             lines.append(feed.notes)
         _center_card(screen, (0, 0, W, H), "NO SIGNAL", lines, RED)

@@ -23,6 +23,7 @@ so land first; the HUD shows the vehicle's real armed state.
 from __future__ import annotations
 import os
 import threading
+import math
 import time
 
 from .base import ControlBackend
@@ -89,6 +90,9 @@ class MavlinkBackend(ControlBackend):
                 elif t == "GPS_RAW_INT":
                     d["sats"] = msg.satellites_visible
                     d["gps_fix"] = msg.fix_type
+                elif t == "ATTITUDE":
+                    d["roll"] = round(math.degrees(msg.roll), 1)
+                    d["pitch"] = round(math.degrees(msg.pitch), 1)
                 elif t == "VFR_HUD":
                     d["speed"] = round(msg.groundspeed, 1)
                 elif t in ("RADIO_STATUS", "RC_CHANNELS"):

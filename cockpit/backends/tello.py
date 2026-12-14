@@ -74,6 +74,8 @@ class TelloBackend(ControlBackend):
                 t["battery_pct"] = int(kv.get("bat", -1))
                 t["alt"] = int(kv.get("h", 0)) / 100
                 t["heading"] = int(kv.get("yaw", 0)) % 360
+                t["roll"] = int(kv.get("roll", 0))
+                t["pitch"] = int(kv.get("pitch", 0))
                 vx, vy = int(kv.get("vgx", 0)), int(kv.get("vgy", 0))
                 t["speed"] = round((vx * vx + vy * vy) ** 0.5 / 10, 1)
                 t["text"] = f"temp {kv.get('temph', '?')}C  flight {kv.get('time', '?')}s"

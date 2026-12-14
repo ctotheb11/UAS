@@ -338,3 +338,32 @@ class DeviceBook:
             d["maker"] = COMPANIES.get(d.get("company"), "") or vendor(d["mac"])
         order = {"drone": 0, "tracker": 1}
         return sorted(rows, key=lambda d: (order.get(d["kind"], 2), -d["rssi"]))
+
+
+def network_groups(networks: list[dict]) -> list[dict]:
+    """One row per network name: a building's Wi-Fi often has many access points (BSSIDs) with the
+    same name. Hidden networks stay one row each (nothing says they belong together)."""
+    groups: dict[str, dict] = {}
+    for a in networks:
+        key = f"wifi:{a['ssid']}" if a["ssid"] else f"mac:{a['bssid']}"
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = dict(a, key=key, aps=0, bssids=[], channels=set(), vendors={}, all_secured=True)
+        g["aps"] += 1
+        g["bssids"].append(a["bssid"])
+        g["channels"].add(a["channel"])
+        if a["vendor"]:
+            g["vendors"][a["vendor"]] = g["vendors"].get(a["vendor"], 0) + 1
+        g["all_secured"] &= a["secured"]
+        if a["rssi"] > g["rssi"]:
+            g.update(rssi=a["rssi"], channel=a["channel"], bssid=a["bssid"])
+        if a["kind"] == "drone":
+            g["kind"], g["what"] = a["kind"], a["what"]
+    out = []
+    for g in groups.values():
+        g["channels"] = sorted(g["channels"])
+        g["vendor"] = max(g["vendors"], key=g["vendors"].get) if g["vendors"] else ""
+        g["secured"] = g.pop("all_secured")
+        del g["vendors"]
+        out.append(g)
+    return sorted(out, key=lambda g: (g["kind"] != "drone", -g["rssi"]))

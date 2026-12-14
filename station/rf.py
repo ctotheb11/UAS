@@ -23,7 +23,8 @@ from rfsurvey.scanner import ScannerCollector, ScannerError, ScannerNotFound, LA
 from rfsurvey import sdr as sdrmod
 
 from .ism import IsmDecoder
-from .ui import (FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PURPLE, text, panel, Button, bar_color, font)
+from .ui import (FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PURPLE, text, panel, Button, bar_color, font,
+                 sparkline)
 
 WINDOW_S = 20.0
 WIFI_BUSY = (30, 60)     # % airtime: amber / red (same thresholds as the survey report)
@@ -228,7 +229,7 @@ def _spectrum(surf, rect, series, lo, hi, x0_mhz, step_mhz, colors, marks=()):
             text(surf, label, (x + 3, r.y + 2), PURPLE, 11)
 
 
-def draw_rf(surf, svc: RfService, buttons: dict, offset):
+def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None):
     W, H = surf.get_size()
     snap = svc.snapshot()
 
@@ -236,8 +237,8 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset):
     col = GREEN if svc.scanner_live else AMBER
     text(surf, svc.scanner_status, (12, 8), col, 14, maxw=W // 2 - 20)
     fw = snap.get("fw")
-    if fw and fw < "2.2":
-        text(surf, f"firmware {fw}: upload 2.2 for Remote ID positions", (12, 26), AMBER, 12)
+    if fw and fw < "2.3":
+        text(surf, f"firmware {fw}: upload 2.3 for Remote ID positions and device names", (12, 26), AMBER, 12)
     x = W // 2
     sdr_btn = buttons["sdr_stop"] if svc.sdr is not None else buttons["sdr_start"]
     x = sdr_btn.draw(surf, (x, 6), offset) + 8
@@ -245,7 +246,7 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset):
     buttons["survey"].draw(surf, (x, 6), offset)
 
     top = 46
-    cov_h = 196
+    cov_h = 204
     draw_coverage(surf, pygame.Rect(8, top, W - 16, cov_h - 8), svc, snap)
     top += cov_h
     h1 = (H - top) * 52 // 100
@@ -256,7 +257,8 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset):
     if wifi:
         chans = wifi["channels"]
         bw = inner.w // len(chans)
-        base = inner.bottom - 34
+        spark_h = 26 if history is not None and inner.h > 200 else 0
+        base = inner.bottom - 34 - (spark_h + 6 if spark_h else 0)
         lane_of = {ch: lane for lane, chs in LANE_WIFI_CHANNELS.items() for ch in chs}
         for i, c in enumerate(chans):
             pct = c["busy_pct"] or 0.0
@@ -270,8 +272,15 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset):
                 text(surf, f"BT{lane_of[c['channel']]}", (bx + (bw - 8) // 2, base + 17), PURPLE, 11, center=True)
             if c["remote_id_frames"]:
                 pygame.draw.circle(surf, CYAN, (bx + (bw - 8) // 2, base - bh - 6), 4)
+            if spark_h:
+                sr = pygame.Rect(bx, base + 32, bw - 8, spark_h)
+                pygame.draw.rect(surf, (22, 24, 28), sr)
+                series = history.channel_series(c["channel"])
+                peak = max((v for v in series if v is not None), default=0)
+                sparkline(surf, sr, series, 0, 100, bar_color(peak, *WIFI_BUSY), baseline=WIFI_BUSY[0])
         text(surf, f"busiest: ch {wifi['busiest_channel']} {wifi['busiest_pct']}%   "
-                   "BT37/38/39 = channels that sit on the Bluetooth Remote ID lanes   cyan dot = Remote ID",
+                   + ("small charts = last 10 min   " if spark_h else "")
+                   + "BT37/38/39 = on the Bluetooth Remote ID lanes   cyan dot = Remote ID",
              (inner.x, inner.bottom - 2), DIM, 11, maxw=inner.w)
     else:
         text(surf, "waiting for the ESP32 scanner...", (inner.x, inner.y + 10), DIM, 14)
@@ -339,8 +348,28 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset):
                  maxw=inner.right - px)
             y += 15
     else:
-        _wrap(surf, svc.sdr_status, inner, AMBER if "RTL-SDR:" in svc.sdr_status and "off" not in svc.sdr_status
-              else DIM)
+        msg, col = svc.sdr_status, AMBER if "RTL-SDR:" in svc.sdr_status and "off" not in svc.sdr_status else DIM
+        if svc.sdr is None and "off" in msg:
+            if not _have_rtl_power():
+                msg, col = ("rtl_power (the sweep program) isn't installed: unzip the RTL-SDR Blog Windows "
+                            "release into rf_survey/tools/ (see rf_survey/README.md)."), AMBER
+            else:
+                msg = ("Plug in the RTL-SDR and press Start RTL-SDR sweep: it shows everything from 24 MHz to "
+                       "1.77 GHz (900 MHz control links, 1.2 GHz video, GPS, cellular), with what each peak "
+                       "probably is.")
+            if svc.ism.running:
+                msg = "The RTL-SDR is busy decoding 433/915 MHz sensors (IDENTIFY tab). Stop that to sweep."
+        _wrap(surf, msg, inner, col)
+
+
+_rtl_power_cache = [0.0, False]
+
+
+def _have_rtl_power():
+    now = time.monotonic()
+    if now - _rtl_power_cache[0] > 10:
+        _rtl_power_cache[:] = [now, sdrmod.find_rtl_power() is not None]
+    return _rtl_power_cache[1]
 
 
 def _wrap(surf, msg, rect, col, size=13):
@@ -365,8 +394,8 @@ WIFI_CENTER = {ch: 2407 + 5 * ch for ch in range(1, 14)}       # MHz; each chann
 BLE_LANES = {37: 2402, 38: 2426, 39: 2480}
 LOG_LO, LOG_HI = 20.0, 6500.0
 BANDS = [  # (lo, hi, label) - things the fleet / a rooftop cares about; labels go on 3 staggered lines
-    (433, 435, "433"), (863, 928, "868/915 ELRS"), (1088, 1092, "ADS-B"),
-    (1200, 1300, "1.2G video"), (1574, 1577, "GPS"), (2400, 2483, "2.4G"), (5150, 5850, "5.8G video/Wi-Fi"),
+    (433, 435, "433"), (863, 928, "900"), (1088, 1092, "ADS-B"),
+    (1200, 1300, "1.2G"), (1574, 1577, "GPS"), (2400, 2483, "2.4G"), (5150, 5850, "5.8G"),
 ]
 OFF = (60, 64, 72)
 
@@ -423,7 +452,7 @@ def draw_coverage(surf, rect, svc, snap):
         pygame.draw.line(surf, GRID, (x, left.y), (x, ay + 3))
         text(surf, f"{f}" if f < 1000 else f"{f / 1000:g}G", (x, ay + 4), DIM, 10, center=True)
     row_end = [-10**6] * 3                     # right edge of the last label on each line
-    f10 = font(10)
+    f10 = font(11)
     for lo, hi, label in BANDS:
         x0, x1 = _logx(left, lo), max(_logx(left, hi), _logx(left, lo) + 2)
         covered = (24 <= lo and hi <= 1766) or (2400 <= lo and hi <= 2483)
@@ -431,12 +460,12 @@ def draw_coverage(surf, rect, svc, snap):
         xm = (x0 + x1) // 2
         w = f10.size(label)[0]
         lx = xm + 2 if xm + 2 + w <= left.right + 20 else xm - 2 - w     # keep clear of the zoom
-        row = next((r for r in range(3) if lx > row_end[r] + 4), 2)
+        row = next((r for r in range(3) if lx > row_end[r] + 4), min(range(3), key=lambda r: row_end[r]))
         row_end[row] = lx + w
-        ly = ay + 16 + row * 11
+        ly = ay + 16 + row * 12
         pygame.draw.rect(surf, col, (x0, ay - 3, x1 - x0, 3))
         pygame.draw.line(surf, (70, 60, 95) if covered else (110, 50, 50), (xm, ay), (xm, ly + 1))
-        text(surf, label, (lx, ly), col, 10)
+        text(surf, label, (lx, ly), col, 11)
 
     # ---- right: 2.4 GHz zoom, linear ----
     zx = inner.x + inner.w * 56 // 100 + 16

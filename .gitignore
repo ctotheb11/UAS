@@ -15,3 +15,4 @@ rf_survey/tools/
 rf_survey/data/
 firmware/**/build/
 rf_survey/firmware/**/build/
+station/config/ui_state.yaml

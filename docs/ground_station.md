@@ -18,6 +18,28 @@ From a terminal: `python -m station` (`--tab rf` to open on a tab).
 
 Switch tabs by clicking them or with **Ctrl+1..5**.
 
+### On every tab
+
+- **Status strip** (bottom): a dot for each part, green = working, amber =
+  needs attention, grey = off: ESP32 scanner, RTL-SDR (sweep / 433-915
+  decoder), ADS-B, video, aircraft link. Click one to jump to its tab.
+- **Alerts** pop up at the top with a sound:
+  - a drone broadcasting Remote ID, or a drone's own Wi-Fi network;
+  - a Bluetooth tracker (AirTag, Tile, SmartTag...) that has stayed close
+    (stronger than -70 dBm) for 10 minutes. That's a hint, not proof: on a
+    busy street plenty of trackers just sit nearby;
+  - a Wi-Fi channel going over 60 % busy.
+
+  Click the banner to dismiss it. Click "alerts" in the strip to see the
+  session's list. Each thing alerts once. Devices you've marked as yours
+  never alert.
+- **Ctrl+M** mutes the alert sound. **Ctrl+=** / **Ctrl+-** (or click "text" in
+  the strip) make everything 125 % / 150 % bigger for outdoor use. The app only
+  enlarges as far as the window allows, so make it fullscreen for the full size.
+- **Remembered between runs** (in `station/config/ui_state.yaml`, not in git):
+  the tab, video feed and layout, map range, window size, text size, sound,
+  and the devices marked as yours.
+
 ## Flying
 
 The flying keys work on **every tab**, and **Backspace always disarms**. The app
@@ -35,6 +57,11 @@ won't quit while armed unless you ask twice within 3 s.
 
 On the VIDEO tab, `Tab`, `1`-`9`, `G`, `R`, `P`, `F`, `H` control the video
 instead; everything else still flies.
+
+The FLY tab shows big stick gauges and the channels the aircraft uses, the
+aircraft's own video, an **attitude indicator** and a **compass**. Attitude comes
+from the aircraft (MAVLink ATTITUDE, Tello state) when it sends it; otherwise
+the indicator shows what the sticks command, and says so.
 
 ### Controllers
 
@@ -79,6 +106,8 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 
 ## RF tab
 
+- Each Wi-Fi channel's bar has a small chart under it: its busy % over the
+  last 10 minutes, so you can see whether moving an antenna helped.
 - **ESP32 scanner** (`rf_survey/firmware/esp32_scanner`): found automatically.
   It never opens a COM port that an aircraft profile uses, because opening
   a port resets the ESP32 on it. Numbers are for the last ~20 s, so you can walk
@@ -98,8 +127,13 @@ manufacturer codes, service types) or from where a signal sits in the band
 plan. Nothing is decrypted, and the contents of encrypted links (Wi-Fi data,
 DJI/Autel control and video, ELRS with a bind phrase) can't be read.
 
-- **Wi-Fi networks** and **Who is using the Wi-Fi airtime** need ESP32
-  firmware **2.3 or later**. Drone networks (DJI, Tello, Parrot, Autel,
+- **Click any row** for its details (maker, address, channels, security) and
+  its signal over the last 10 minutes; a rising signal means it's getting
+  closer. **Mark as mine** greys your own devices out, lists them last and
+  stops their alerts.
+- **Wi-Fi networks** are listed one row per name: a building's Wi-Fi often has
+  many access points with the same name ("x5" = five). They and **Who is using
+  the Wi-Fi airtime** need ESP32 firmware **2.3 or later**. Drone networks (DJI, Tello, Parrot, Autel,
   Skydio, toy drones, OpenIPC, ELRS setup Wi-Fi) are shown in cyan, phone
   hotspots in purple. The airtime list is the real interference picture: the
   few devices keeping a channel busy, by maker or by the network they run.
