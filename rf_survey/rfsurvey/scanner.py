@@ -89,6 +89,10 @@ class ScannerCollector:
         self.ble_devs: dict[str, dict] = {}
         self.start: Optional[float] = None
         self.firmware_error: Optional[str] = None
+        # What the radio is doing right now (monotonic times), for live displays:
+        self.last_wifi: Optional[tuple[int, float]] = None   # (channel just finished, when)
+        self.last_ble_t: Optional[float] = None              # end of the last Bluetooth window
+        self.last_sweep_t: Optional[float] = None            # last CC2500 sweep
 
     # --- input -----------------------------------------------------------
     def feed_line(self, line: str) -> bool:
@@ -116,6 +120,7 @@ class ScannerCollector:
                     return False
                 vals = [_int(v) for v in parts[2:12]]
                 dwell, frames, mgmt, data, ctrl, air, rmax, _ravg, tx, rid = vals
+                self.last_wifi = (ch, time.monotonic())
                 with self.lock:
                     c = self.w[ch]
                     c["dwell_ms"] += dwell
@@ -141,6 +146,7 @@ class ScannerCollector:
                 return True
             if kind == "B" and len(parts) >= 4:
                 window, adv = _int(parts[1]), _int(parts[2])
+                self.last_ble_t = time.monotonic()
                 with self.lock:
                     self.ble_window_ms += window
                     self.ble_windows += 1
@@ -177,6 +183,7 @@ class ScannerCollector:
                         self.busy[idx] += 1
             self.sweeps += 1
             self.cc2500 = True
+            self.last_sweep_t = time.monotonic()
         return True
 
     @property

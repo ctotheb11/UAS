@@ -110,6 +110,7 @@ class SdrCollector:
         self.lines = 0
         self.tool = ""
         self.start: Optional[float] = None
+        self.last_data_t: Optional[float] = None   # monotonic time of the newest rtl_power line
 
     # --- input -----------------------------------------------------------
     def feed_line(self, line: str) -> None:
@@ -124,6 +125,7 @@ class SdrCollector:
             return
         with self.lock:
             self.lines += 1
+            self.last_data_t = time.monotonic()
             if hz_low <= self.f_lo + self.bin_hz:
                 self.sweeps += 1  # each sweep starts again at the bottom of the range
             for i, db in enumerate(values):

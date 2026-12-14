@@ -51,8 +51,26 @@ class RfService:
         c.remote_id = self.tracker
         if like is not None:
             c.port, c.device, c.cc2500 = like.port, like.device, like.cc2500
+            c.last_wifi, c.last_ble_t, c.last_sweep_t = like.last_wifi, like.last_ble_t, like.last_sweep_t
         c.start = time.monotonic()
         return c
+
+    def esp32_now(self):
+        """What the ESP32 is listening to right now: ('wifi', channel), ('ble', None) or (None, None).
+        Firmware order per round: Wi-Fi ch 1..13 (200 ms each), Bluetooth (2 s), repeat. Each W line
+        arrives when a channel finishes, so the radio is then on the next one."""
+        c = self.cur
+        if not self.scanner_live:
+            return None, None
+        now = time.monotonic()
+        w = c.last_wifi
+        b = c.last_ble_t
+        if b is not None and (w is None or b >= w[1]):
+            return ("wifi", 1) if now - b < 1.0 else (None, None)
+        if w is None or now - w[1] > 3.0:
+            return None, None
+        ch, _t = w
+        return ("ble", None) if ch >= 13 else ("wifi", ch + 1)
 
     def _scanner_loop(self):
         import serial
@@ -199,6 +217,9 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset):
     buttons["survey"].draw(surf, (x, 6), offset)
 
     top = 46
+    cov_h = 196
+    draw_coverage(surf, pygame.Rect(8, top, W - 16, cov_h - 8), svc, snap)
+    top += cov_h
     h1 = (H - top) * 52 // 100
     # --- Wi-Fi channels ---
     wifi = snap.get("wifi")
@@ -306,3 +327,128 @@ def _wrap(surf, msg, rect, col, size=13):
             line = trial
     if line:
         text(surf, line, (rect.x, y), col, size)
+
+
+# ---------------------------------------------------------------------------
+# coverage map: which frequencies each receiver listens to, and what it's on now
+
+WIFI_CENTER = {ch: 2407 + 5 * ch for ch in range(1, 14)}       # MHz; each channel is ~22 MHz wide
+BLE_LANES = {37: 2402, 38: 2426, 39: 2480}
+LOG_LO, LOG_HI = 20.0, 6500.0
+BANDS = [  # (lo, hi, label) - things the fleet / a rooftop cares about; labels go on 3 staggered lines
+    (433, 435, "433"), (863, 928, "868/915 ELRS"), (1088, 1092, "ADS-B"),
+    (1200, 1300, "1.2G video"), (1574, 1577, "GPS"), (2400, 2483, "2.4G"), (5150, 5850, "5.8G video/Wi-Fi"),
+]
+OFF = (60, 64, 72)
+
+
+def _logx(rect, mhz):
+    import math
+    f = min(max(mhz, LOG_LO), LOG_HI)
+    return rect.x + int((math.log10(f) - math.log10(LOG_LO)) / (math.log10(LOG_HI) - math.log10(LOG_LO)) * rect.w)
+
+
+def draw_coverage(surf, rect, svc, snap):
+    inner = panel(surf, rect, "What's being scanned", "green = listening now   grey = not running   red = no receiver   Wi-Fi box outline = how busy")
+    now = time.monotonic()
+    sdr = svc.sdr
+    sdr_on = sdr is not None and sdr.last_data_t is not None and now - sdr.last_data_t < 30
+    sdr_starting = sdr is not None and not sdr_on
+    esp_on = svc.scanner_live
+    cc_fitted = snap.get("cc2500")
+    cc_on = bool(cc_fitted) and svc.cur.last_sweep_t is not None and now - svc.cur.last_sweep_t < 3
+    mode, ch = svc.esp32_now()
+
+    # ---- left: whole spectrum, log scale ----
+    left = pygame.Rect(inner.x + 92, inner.y, inner.w * 56 // 100 - 92, inner.h - 46)
+    rows = [
+        ("RTL-SDR", 24, 1766, GREEN if sdr_on else AMBER if sdr_starting else OFF,
+         f"sweep #{sdr.sweeps}" if sdr_on else "starting" if sdr_starting else "off"),
+        ("ESP32 Wi-Fi", 2401, 2483, GREEN if esp_on else OFF, "ch 1-13"),
+        ("ESP32 BT", 2402, 2480, GREEN if esp_on else OFF, "lanes 37/38/39"),
+        ("CC2500", 2400, 2483, GREEN if cc_on else OFF, "1 MHz steps" if cc_fitted else "not fitted"),
+    ]
+    rh = left.h // (len(rows) + 1)
+    for i, (name, lo, hi, col, note) in enumerate(rows):
+        y = left.y + i * rh
+        text(surf, name, (inner.x, y + 1), FG if col != OFF else DIM, 12, True)
+        x0, x1 = _logx(left, lo), _logx(left, hi)
+        if x1 - x0 < 6:
+            x0 -= 3
+            x1 = x0 + 6
+        pygame.draw.rect(surf, col, (x0, y + 2, x1 - x0, rh - 6), border_radius=3)
+        lx = x1 + 6 if x1 + 6 + 90 < left.right + 60 else x0 - 6
+        text(surf, note, (lx, y + 2), DIM, 11, right=lx < x0)
+    # not covered by anything
+    y = left.y + len(rows) * rh
+    text(surf, "no receiver", (inner.x, y + 1), RED, 12, True)
+    for lo, hi in ((LOG_LO, 24), (1766, 2400), (2483, LOG_HI)):
+        x0, x1 = _logx(left, lo), _logx(left, hi)
+        for k in range(x0, x1, 6):                                   # hatched
+            pygame.draw.line(surf, (110, 50, 50), (k, y + rh - 4), (min(k + 5, x1), y + 2))
+    # axis + bands
+    ay = left.bottom + 2
+    pygame.draw.line(surf, GRID, (left.x, ay), (left.right, ay))
+    for f in (25, 50, 100, 250, 500, 1000, 2500, 5000):
+        x = _logx(left, f)
+        pygame.draw.line(surf, GRID, (x, left.y), (x, ay + 3))
+        text(surf, f"{f}" if f < 1000 else f"{f / 1000:g}G", (x, ay + 4), DIM, 10, center=True)
+    row_end = [-10**6] * 3                     # right edge of the last label on each line
+    f10 = font(10)
+    for lo, hi, label in BANDS:
+        x0, x1 = _logx(left, lo), max(_logx(left, hi), _logx(left, lo) + 2)
+        covered = (24 <= lo and hi <= 1766) or (2400 <= lo and hi <= 2483)
+        col = PURPLE if covered else RED
+        xm = (x0 + x1) // 2
+        w = f10.size(label)[0]
+        lx = xm + 2 if xm + 2 + w <= left.right + 20 else xm - 2 - w     # keep clear of the zoom
+        row = next((r for r in range(3) if lx > row_end[r] + 4), 2)
+        row_end[row] = lx + w
+        ly = ay + 16 + row * 11
+        pygame.draw.rect(surf, col, (x0, ay - 3, x1 - x0, 3))
+        pygame.draw.line(surf, (70, 60, 95) if covered else (110, 50, 50), (xm, ay), (xm, ly + 1))
+        text(surf, label, (lx, ly), col, 10)
+
+    # ---- right: 2.4 GHz zoom, linear ----
+    zx = inner.x + inner.w * 56 // 100 + 16
+    z = pygame.Rect(zx, inner.y, inner.right - zx, inner.h - 40)
+    lo, hi = 2396.0, 2489.0
+
+    def fx(mhz):
+        return z.x + int((mhz - lo) / (hi - lo) * z.w)
+    busy = {c["channel"]: c["busy_pct"] for c in (snap.get("wifi") or {}).get("channels", [])}
+    lane_h = 11
+    for n in range(1, 14):
+        c = WIFI_CENTER[n]
+        row = (n - 1) % 4
+        y = z.y + row * (lane_h + 3)
+        x0, x1 = fx(c - 11), fx(c + 11)
+        now_on = mode == "wifi" and ch == n
+        b = busy.get(n)
+        col = GREEN if now_on else bar_color(b, *WIFI_BUSY) if b is not None else GRID
+        if now_on:
+            pygame.draw.rect(surf, GREEN, (x0, y, x1 - x0, lane_h), border_radius=3)
+            pygame.draw.rect(surf, (30, 90, 60), (x0, z.y + 4 * (lane_h + 3), x1 - x0, z.h - 4 * (lane_h + 3)))
+        else:
+            pygame.draw.rect(surf, col, (x0, y, x1 - x0, lane_h), 1, border_radius=3)
+        text(surf, str(n), (fx(c), y - 1), (10, 12, 14) if now_on else FG, 10, True, center=True)
+    ble_now = mode == "ble"
+    for lane, f in BLE_LANES.items():
+        x = fx(f)
+        pygame.draw.line(surf, GREEN if ble_now else PURPLE, (x, z.y + 4 * (lane_h + 3)), (x, z.bottom),
+                         3 if ble_now else 1)
+        text(surf, f"BT{lane}", (x + 3, z.bottom - 12), GREEN if ble_now else PURPLE, 10)
+    if cc_fitted:
+        pygame.draw.rect(surf, GREEN if cc_on else OFF, (fx(2400), z.bottom + 1, fx(2483) - fx(2400), 3))
+    pygame.draw.line(surf, GRID, (z.x, z.bottom + 5), (z.right, z.bottom + 5))
+    for f in (2400, 2420, 2440, 2460, 2480):
+        text(surf, str(f), (fx(f), z.bottom + 7), DIM, 10, center=True)
+
+    if mode == "wifi":
+        c = WIFI_CENTER[ch]
+        now_txt = f"ESP32 now: Wi-Fi channel {ch} ({c - 11}-{c + 11} MHz), 200 ms per channel"
+    elif mode == "ble":
+        now_txt = "ESP32 now: Bluetooth lanes 37/38/39 (2402, 2426, 2480 MHz), 2 s"
+    else:
+        now_txt = "ESP32 not scanning"
+    text(surf, now_txt, (z.x, inner.bottom - 12), GREEN if mode else DIM, 12, True, maxw=z.w)
