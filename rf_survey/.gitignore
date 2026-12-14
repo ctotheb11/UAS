@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Survey results: they name real sites, so keep them out of the repo by default
+surveys/
+
+# Downloaded third-party programs (RTL-SDR Blog release goes here)
+tools/
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
