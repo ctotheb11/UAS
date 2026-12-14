@@ -15,6 +15,13 @@ Keyboard ─► Cockpit (channels + HUD + model profiles)
                 ├─ dummy          → no hardware, for tuning the feel
                 ├─ skyrider_wifi  → UDP to the Sky Rider Eagle 3 Pro you own
                 └─ esp32_bridge   → USB → ESP32 → ELRS 2.4/900 module → aircraft
+
+Aircraft video ─► Receiver (live view + grid + record/snapshot, one window)
+                │
+                ├─ uvc   → analog 5.8 GHz USB receiver, or HDMI capture of goggles
+                ├─ rtp   → OpenIPC + wfb-ng digital (UDP 5600)
+                ├─ rtsp / udp → Wi-Fi drones (Sky Rider), IP cameras
+                └─ http / test → ESP32-CAM, built-in test pattern
 ```
 
 ## Contents
@@ -24,6 +31,10 @@ Keyboard ─► Cockpit (channels + HUD + model profiles)
 | `cockpit/` | The Python keyboard cockpit (HUD, input engine, backends, profiles) |
 | `cockpit/backends/` | Pluggable output transports (`dummy`, `skyrider_wifi`, `esp32_bridge`) |
 | `cockpit/config/` | `models.yaml` (aircraft profiles) and `keymap.yaml` (key bindings) |
+| `receiver/` | The video receiver: live view from any aircraft's video link |
+| `receiver/sources/` | Pluggable video sources (`test`, `uvc`, `rtsp`, `udp`, `rtp`, `http`, `url`, `file`) |
+| `receiver/config/feeds.yaml` | One feed per aircraft video link |
+| `tools/send_test_stream.py` | Synthetic H.264/H.265 sender to test the receiver without hardware |
 | `firmware/esp32_crsf_bridge/` | ESP32 sketch: USB channel frames → CRSF → ELRS module(s), band-switched |
 | `docs/` | How-tos (e.g. decoding the Sky Rider packets) |
 
@@ -75,6 +86,20 @@ kilometers later (directional antennas, diversity, a GPS antenna tracker), see
 [`docs/long_range.md`](docs/long_range.md) — a ground-station add-on that leaves
 the cockpit and wiring unchanged.
 
+## Live video (the receiver)
+
+```bash
+python -m receiver            # test pattern by default; Tab cycles feeds, G = grid
+python tools/send_test_stream.py & python -m receiver --feed loopback   # end-to-end test
+```
+
+One window for every aircraft's video: analog 5.8 GHz via a USB receiver,
+DJI/Walksnail/HDZero via their goggles' HDMI out, OpenIPC/wfb-ng digital, Wi-Fi
+drones like the Sky Rider, ESP32-CAM and RTSP cameras. `R` records (stream copy,
+no re-encode), `P` saves a snapshot. Feeds live in `receiver/config/feeds.yaml`;
+per-platform hardware and setup (including decoding the Sky Rider's video
+stream) is in [`docs/video_receiver.md`](docs/video_receiver.md).
+
 ## Profiles (the fleet)
 
 Edit `cockpit/config/models.yaml`. Shipped examples: `sim`, `skyrider`,
@@ -84,8 +109,10 @@ map (AETR), rates/expo and arming rule. `Tab` cycles them in flight.
 ## Status
 
 Early scaffold. Working: cockpit, HUD, input engine, dummy backend, ESP32 CRSF
-bridge firmware, profile/band switching. Needs hardware to finish: the Sky Rider
-packet format, and bench bring-up of the ELRS bridge + telemetry readback.
+bridge firmware, profile/band switching, video receiver (tested end to end with
+synthetic UDP H.264 and RTP H.264/H.265 streams, recording and snapshots).
+Needs hardware to finish: the Sky Rider control packet format and video URL,
+UVC receiver settings, and bench bring-up of the ELRS bridge + telemetry readback.
 
 > Legal: operate only aircraft and links you're authorized to. ELRS 900 MHz /
 > higher-power 2.4 GHz use is under your amateur licence (US Part 97.215: model

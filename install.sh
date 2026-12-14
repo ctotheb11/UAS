@@ -33,8 +33,25 @@ chmod +x "$REPO/cockpit.sh"
 mkdir -p "$HOME/.local/bin"
 ln -sf "$REPO/cockpit.sh" "$HOME/.local/bin/uas-cockpit"
 
-# desktop menu entry
+# video receiver launcher
+cat > "$REPO/receiver.sh" <<EOF
+#!/usr/bin/env bash
+cd "$REPO" && exec "$REPO/.venv/bin/python" -m receiver "\$@"
+EOF
+chmod +x "$REPO/receiver.sh"
+ln -sf "$REPO/receiver.sh" "$HOME/.local/bin/uas-receiver"
+
+# desktop menu entries
 mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/uas-receiver.desktop" <<EOF
+[Desktop Entry]
+Name=UAS Receiver
+Comment=Live video from the UAS fleet
+Exec=$REPO/receiver.sh
+Terminal=true
+Type=Application
+Categories=Utility;Video;
+EOF
 cat > "$HOME/.local/share/applications/uas-cockpit.desktop" <<EOF
 [Desktop Entry]
 Name=UAS Cockpit
@@ -48,3 +65,4 @@ EOF
 echo
 echo "Done. Start it with:  uas-cockpit   (or 'UAS Cockpit' in the app menu)"
 echo "Tab switches aircraft (sim / skyrider / micro24 / longrange900)."
+echo "Video:  uas-receiver   (Tab feeds, G grid, R record, P snapshot)"

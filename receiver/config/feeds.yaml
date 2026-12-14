@@ -1,0 +1,59 @@
+# Video feeds. One receiver window, many aircraft: Tab cycles, G shows a grid.
+# `source` picks the link type (see receiver/sources/ffmpeg_src.py for all
+# options); `opts` are passed to it. Add `enabled: false` to hide a feed.
+# Feed keys deliberately match the cockpit's model keys in cockpit/config/models.yaml.
+active: test
+
+feeds:
+  test:
+    name: "Test pattern (no hardware)"
+    source: test
+    opts: {width: 640, height: 360, fps: 30}
+
+  loopback:
+    name: "Loopback H.264 (tools/send_test_stream.py)"
+    source: udp
+    opts: {port: 5000, codec: h264}
+    notes: "Run: python tools/send_test_stream.py   -- proves decode/display end to end."
+
+  analog58:
+    name: "Analog 5.8 GHz (USB UVC receiver)"
+    source: uvc
+    # ls /dev/video*  and  v4l2-ctl --list-formats-ext -d /dev/video0  to pick these.
+    # Most OTG receivers give 720x480 (NTSC) or 720x576 (PAL); MJPEG is lowest latency.
+    opts: {device: /dev/video0, size: 720x480, fps: 30, input_format: mjpeg}
+    notes: "Also used for any HDMI->USB capture dongle (goggles HDMI out, DVR out)."
+
+  skyrider:
+    name: "Sky Rider Eagle 3 Pro (Wi-Fi)"
+    # >>> GUESS until captured (see docs/video_receiver.md, 'Wi-Fi toy drones') <<<
+    # Many of these serve RTSP on 554 or push raw H.264/MJPEG to a UDP port, and
+    # some only stream while the app pokes them -> fill in `keepalive` from the capture.
+    source: rtsp
+    opts:
+      url: "rtsp://172.16.10.1:554/"
+      transport: udp
+      # keepalive: {host: 172.16.10.1, port: 8080, proto: udp, hex: "ef 00 04 00", interval: 1.0}
+
+  micro24:
+    name: "2.4 GHz Micro Quad (analog VTX -> USB receiver)"
+    source: uvc
+    opts: {device: /dev/video0, size: 720x480, fps: 30, input_format: mjpeg}
+
+  longrange900:
+    name: "Long Range (OpenIPC + wfb-ng, RTP on 5600)"
+    source: rtp
+    # wfb-ng's ground station forwards the decrypted RTP video to UDP 5600.
+    opts: {port: 5600, codec: h265, payload: 96}
+
+  ipcam:
+    name: "Generic RTSP camera"
+    source: rtsp
+    enabled: false
+    opts: {url: "rtsp://192.168.1.10:554/stream1", transport: tcp}
+
+  esp32cam:
+    name: "ESP32-CAM (HTTP MJPEG)"
+    source: http
+    enabled: false
+    opts: {url: "http://192.168.4.1:81/stream"}
