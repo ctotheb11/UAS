@@ -197,6 +197,63 @@ def pick(sigs, axis, x, reach=5):
     return signals.spot(f)
 
 
+class ScrollBar:
+    """The strip under a chart's numbers: where the chart is within everything that can be tuned. Drag the handle,
+    click a place to go there, or use the wheel for small steps. `go(mhz)` centres the chart there."""
+    H = 12
+
+    def __init__(self):
+        self.held = None                              # (pointer minus handle, pointer last seen)
+        self.ax = None
+
+    def follow(self, mouse, go):
+        """Before drawing the chart: move it if the handle is being dragged."""
+        if self.held is None or self.ax is None:
+            return
+        grab, last = self.held
+        if mouse[0] != last:
+            self.held = (grab, mouse[0])
+            go(self._at(mouse[0] - grab))
+
+    def _at(self, x):
+        return self.ax.mhz(max(self.ax.x, min(self.ax.x + self.ax.w, x)))
+
+    def draw(self, surf, rect, lo, hi, limits, mouse, offset, hits, wheels, go, step, note="", log=True):
+        r = pygame.Rect(rect)
+        ax = self.ax = Axis(r.x, r.w, *limits, log=log)
+        a, b = ax.px(max(lo, limits[0])), ax.px(min(hi, limits[1]))
+        mid = ax.px(math.sqrt(lo * hi) if log else (lo + hi) / 2)
+        if b - a < 26:
+            a = max(r.x, min(r.right - 26, mid - 13))
+            b = a + 26
+        pygame.draw.rect(surf, (30, 34, 40), r, border_radius=5)
+        for f0, f1, kind, _name in LABELS:            # the bands' colours, to find your way
+            if f1 > limits[0] and f0 < limits[1]:
+                x0, x1 = ax.px(max(f0, limits[0])), ax.px(min(f1, limits[1]))
+                pygame.draw.rect(surf, dim(kind_col(kind), 0.5), (int(x0), r.y + 4, max(1, int(x1 - x0)), r.h - 8))
+        zone = r.inflate(12, 6)                        # easy to grab, ends included
+        over = zone.collidepoint(mouse)
+        handle = pygame.Rect(int(a), r.y, int(b - a), r.h)
+        glass = pygame.Surface(handle.size, pygame.SRCALPHA)
+        pygame.draw.rect(glass, (*BLUE, 150 if over or self.held else 95), glass.get_rect(), border_radius=5)
+        surf.blit(glass, handle)
+        pygame.draw.rect(surf, FG if self.held else BLUE, handle, 1, border_radius=5)
+        if over or self.held:
+            x = max(r.x, min(r.right - 1, mouse[0]))
+            f = self._at(x - (self.held[0] if self.held else 0))
+            cursor(surf, pygame.Rect(r.x, r.y - 74, r.w, 74), ax, (x, r.y - 72),
+                   [f"{f:.1f} MHz  {signals.service_at(f).label}", note or "drag or click to go there   wheel: small steps"])
+
+        def press(pos):
+            x = pos[0] - offset[0]
+            on = handle.collidepoint(x, r.centery) and handle.w < r.w * 0.95
+            self.held = (x - mid if on else 0, x)
+            if not on:
+                go(self._at(x))
+        hits.append((zone.move(offset), press))
+        wheels.insert(0, (zone.move(offset), lambda n, _pos: step(-n)))
+
+
 def wifi_levels(svc):
     """{channel: strongest signal in dB above -95 dBm} from the networks heard."""
     out: dict[int, float] = {}
@@ -215,5 +272,5 @@ def bar_label(surf, x, y, col, s):
     return x + 15 + text(surf, s, (x + 15, y), DIM, 12) + 14
 
 
-__all__ = ["Axis", "GRID", "KINDS", "LABELS", "SENSOR_COL", "CHANNEL_MHZ", "bands", "bar_label", "cursor", "dim",
+__all__ = ["ScrollBar", "Axis", "GRID", "KINDS", "LABELS", "SENSOR_COL", "CHANNEL_MHZ", "bands", "bar_label", "cursor", "dim",
            "fmt_mhz", "frame", "hump", "kind_col", "mouse_in", "pick", "trace", "wifi_levels"]

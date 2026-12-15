@@ -5,6 +5,7 @@ import os
 import sys
 
 import numpy as np
+import pytest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [REPO, os.path.join(REPO, "rf_survey")]
@@ -383,6 +384,69 @@ def test_empty_parts_of_the_charts_can_be_opened(monkeypatch, tmp_path):
     s = sp.pick(sigs, ax, ax.px(750))
     assert abs(s["freq_mhz"] - 750) < 0.01 and s["name"] == "tower"
     assert signals.spot(98.26)["freq_mhz"] == 98.3 and signals.spot(88.01)["freq_mhz"] == 88.1
+
+
+def test_scroll_bars(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    r, sent, at = st.rf.radio, [], [(0, 0)]
+    r.send, r.on = lambda **c: sent.append(c), True
+    monkeypatch.setattr(pygame.mouse, "get_pos", lambda: at[0])
+
+    def mouse(kind, pos):
+        at[0] = (int(pos[0]), int(pos[1]))
+        st.handle(pygame.event.Event(kind, button=1, pos=at[0]))
+        st.draw(win, True)
+
+    def spot_on(bar, mhz):
+        """Where a frequency is on the bar, in the window."""
+        zone = next(h for h, _ in st.idv.wheels if h.h == bar.H + 6)
+        return zone.x + 6 + bar.ax.px(mhz) - bar.ax.x, zone.centery
+    mid = lambda v: (v[0] * v[1]) ** 0.5
+    try:
+        st.set_tab("identify")
+        st.draw(win, True)
+        bar = st.idv.bar
+        mouse(pygame.MOUSEBUTTONDOWN, spot_on(bar, 450))                 # showing everything: goes in there
+        assert abs(mid(st.idv.zoom) - 450) < 10 and not st.idv.viewing
+        at[0] = tuple(map(int, spot_on(bar, 150)))                       # and the handle follows
+        st.draw(win, True)
+        assert abs(mid(st.idv.zoom) - 150) < 5
+        mouse(pygame.MOUSEBUTTONUP, at[0])
+        at[0] = (900, at[0][1])
+        st.draw(win, True)
+        assert abs(mid(st.idv.zoom) - 150) < 5                           # let go
+        mouse(pygame.MOUSEBUTTONDOWN, spot_on(bar, 1766))
+        assert st.idv.zoom[1] == pytest.approx(1766)
+        mouse(pygame.MOUSEBUTTONUP, at[0])
+
+        st.click_target(("signal", dict(signals.spot(146.5))))
+        live = dict(e="live", freq=146.5e6, rate=RATE, center=146.75e6, mode="nfm", snr=20, open=True, loud=0.1, sound="ok",
+                    rec=None, width=12500, custom=False)
+        feed = lambda **kw: r.feed(dict(live, db=base64.b64encode(bytes(1024)).decode()) | kw)
+        feed()
+        st.draw(win, True)
+        v = st.idv.viewer
+        x, y = spot_on(v.bar, 146.75)
+        mouse(pygame.MOUSEBUTTONDOWN, (x, y))
+        assert v.view is None                                            # taking hold of it moves nothing
+        at[0] = tuple(map(int, spot_on(v.bar, 462)))
+        st.draw(win, True)
+        assert abs(sum(v.view) / 2 - 462) < 4 and v.drag is None
+        mouse(pygame.MOUSEBUTTONUP, at[0])
+        v._sent_t = 0
+        st.draw(win, True)
+        assert sent[-1]["cmd"] == "view" and abs(sent[-1]["lo"] / 1e6 - v.view[0]) < 0.01
+        st.draw(win, True)
+        before = sum(v.view) / 2
+        st.handle(pygame.event.Event(pygame.MOUSEWHEEL, y=-1))
+        assert abs(sum(v.view) / 2 - before - 1.1) < 0.1                 # half a screen up
+        v._reset()
+        feed(rec=3.0)
+        st.draw(win, True)
+        mouse(pygame.MOUSEBUTTONDOWN, (x, y))
+        assert v.view is None                                            # recording: stays
+    finally:
+        st.close()
 
 
 def test_every_page_draws_and_opens_signals(monkeypatch, tmp_path):

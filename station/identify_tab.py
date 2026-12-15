@@ -10,6 +10,7 @@
 Everything comes from what devices send openly; nothing is decrypted."""
 
 from __future__ import annotations
+import math
 import time
 
 import pygame
@@ -78,6 +79,7 @@ class IdentifyView:
         self.viewing = False
         self.filter = 0
         self.zoom = FULL
+        self.bar = sp.ScrollBar()         # under the RTL-SDR chart
         self.sort = "freq_mhz"
         self.scroll: dict[str, int] = {}
         self.scale = 1.0
@@ -119,6 +121,7 @@ class IdentifyView:
         if self.viewing and self.svc is not None:
             self.viewer.release(self.svc.radio, pos[0] - self.origin[0])
         self.viewer.drag = None
+        self.bar.held = self.viewer.bar.held = None
 
     def grab(self, pos):
         """Right button down: take hold of the live chart."""
@@ -188,7 +191,7 @@ class IdentifyView:
         if self.viewing and self.svc is not None:
             self.svc.radio.back()
         self.viewing = False
-        self.viewer.drag = self.viewer.pan = None
+        self.viewer.drag = self.viewer.pan = self.viewer.bar.held = None
         if self.dialog:
             self._dialog(None)
 
@@ -204,6 +207,19 @@ class IdentifyView:
     def _set_filter(self, i):
         self.filter, self.zoom = i, FILTERS[i][2] or FULL
         self.scroll["rtl"] = 0
+
+    def _go(self, mhz):
+        """Centre the chart there, keeping its zoom. When it shows everything, zoom in on that part first."""
+        k = math.sqrt(self.zoom[1] / self.zoom[0])
+        most = math.sqrt(FULL[1] / FULL[0])
+        if k > most ** 0.95:
+            k = most ** (1 / 6)
+        f = max(FULL[0] * k, min(FULL[1] / k, mhz))
+        self.zoom = (max(FULL[0], f / k), min(FULL[1], f * k))
+
+    def _step(self, n):
+        lo, hi = self.zoom
+        self._go(math.sqrt(lo * hi) * (hi / lo) ** (0.25 * n))
 
     def _zoom(self, axis, steps, x):
         """Mouse wheel over the chart: zoom around the pointer."""
@@ -325,7 +341,9 @@ class IdentifyView:
         box = pygame.Rect(body.x, body.y + 36, body.w, ch)
         panel(surf, box)
         head = 46 if labels else 22
-        plot = pygame.Rect(box.x + 10, box.y + 6 + head, box.w - 20, ch - head - 28)
+        plot = pygame.Rect(box.x + 10, box.y + 6 + head, box.w - 20, ch - head - 46)
+        mouse = sp.mouse_in(offset, self.scale)
+        self.bar.follow(mouse, self._go)
         if self.zoom != (FILTERS[self.filter][2] or FULL):
             button(surf, self.hits, offset, body.right - 100, body.y, "Reset zoom",
                    lambda: self._set_filter(self.filter), col=(80, 66, 30), w=100)
@@ -354,6 +372,8 @@ class IdentifyView:
             self.open_signal(svc, sp.pick(sigs, ax, pos[0] - ox))
         self.hits.append((plot.move(offset), pick))
         self.wheels.append((plot.move(offset), lambda n, pos: self._zoom(ax, n, pos[0] - ox)))
+        self.bar.draw(surf, (plot.x, plot.bottom + 20, plot.w, sp.ScrollBar.H), lo, hi, FULL, mouse, offset, self.hits,
+                      self.wheels, self._go, self._step)
 
         now = time.time()
         if self.sort == "above_floor_db":

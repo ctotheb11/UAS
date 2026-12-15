@@ -63,6 +63,7 @@ class Viewer:
         self.drag = None                    # left button: (x where it went down, axis, levels)
         self.pan = None                     # right button: (x where it went down, view then)
         self.view = None                    # (lo, hi) MHz on the chart; None = everything received
+        self.bar = sp.ScrollBar()
         self._fresh()
 
     def open(self, radio, sig):
@@ -125,10 +126,14 @@ class Viewer:
         play = job.get("cmd") == "play"
         wide = sig["mode"] is None and sig.get("width_mhz", 0) > 2         # only its lower edge fits the chart
         mhz = sig["freq_mhz"] if wide else live.get("freq", sig["freq_mhz"] * 1e6) / 1e6
+        tuned = live.get("freq", mhz * 1e6) / 1e6
+        if live.get("away") and live.get("center"):                        # describe what's on the chart instead
+            mhz = sum(self.view) / 2 if self.view else live["center"] / 1e6
+            sig, wide = dict(signals.spot(mhz), freq_mhz=mhz), False
         col = sp.kind_col(sig["kind"])
 
         x = button(surf, hits, offset, 10, 8, "< Back to the list", back)
-        rds = radio.rds.get(round(mhz, 1), {}) if sig["kind"] == "fm" else {}
+        rds = radio.rds.get(round(mhz, 1), {}) if sig["kind"] == "fm" and not live.get("away") else {}
         name = " ".join(p for p in (rds.get("call", ""), rds.get("name", "")) if p) or sig.get("name") or sig["what"]
         x += 8 + text(surf, f"{mhz:.4f}".rstrip("0").rstrip(".") + " MHz", (x + 8, 9), FG, 20, True) + 14
         text(surf, name, (x, 12), col, 16, True, maxw=W - x - 210)
@@ -144,18 +149,19 @@ class Viewer:
         inner = panel(surf, (8, 44, lw, H - 52 - data_h - bar_h), "Recorded spectrum" if play else "Live spectrum",
                       ("its lower edge: right-drag to see the rest" if wide else
                        "drag: set the band   right-drag: move   scroll: zoom"))
-        self._spectrum(surf, radio, live, inner, offset, hits, scale, live.get("freq", mhz * 1e6) / 1e6, col)
+        self._spectrum(surf, radio, live, inner, offset, hits, scale, tuned, col)
         y = H - data_h - bar_h
         if play:
             self._timeline(surf, radio, live, job, pygame.Rect(8, y - 2, lw, bar_h - 4), offset, hits)
             y += bar_h
         if data_h:
             self._decoded(surf, radio, pygame.Rect(8, y - 2, lw, data_h - 6))
-        self._side(surf, radio, live, pygame.Rect(lw + 16, 44, rw, H - 52), offset, hits, mhz, rds, play)
+        self._side(surf, radio, live, pygame.Rect(lw + 16, 44, rw, H - 52), offset, hits, mhz, rds, play, sig, tuned)
 
     def _spectrum(self, surf, radio, live, inner, offset, hits, scale, mhz, col):
         plot = pygame.Rect(inner.x, inner.y, inner.w, inner.h * 45 // 100)
-        fall = pygame.Rect(inner.x, plot.bottom + 18, inner.w, inner.bottom - plot.bottom - 18)
+        strip = pygame.Rect(plot.x, plot.bottom + 20, plot.w, sp.ScrollBar.H)
+        fall = pygame.Rect(inner.x, strip.bottom + 6, inner.w, inner.bottom - strip.bottom - 6)
         if live.get("spec") is None:
             pygame.draw.rect(surf, sp.PLOT_BG, plot)
             msg = radio.note if time.time() - radio.note_t < 10 else \
@@ -213,12 +219,16 @@ class Viewer:
                 pygame.draw.line(surf, CYAN, (e, area.y), (e, area.bottom))
             sp.cursor(surf, area, ax, (max(area.x, min(area.right - 1, m[0])), max(area.y, min(area.bottom - 1, m[1]))),
                       [f"{(fb - fa) * 1e3:.1f} kHz wide", f"{fa:.4f} - {fb:.4f} MHz, release to listen"])
-        elif area.collidepoint(m):
+        elif area.collidepoint(m) and self.bar.held is None and not strip.inflate(0, 6).collidepoint(m):
             f = ax.mhz(m[0])
             sp.cursor(surf, area, ax, m, [f"{f:.4f} MHz", signals.service_at(f).label])
         if live.get("rate") == 2_400_000:
             hits.append((area.move(offset), lambda pos: setattr(self, "drag", (pos[0] - offset[0], ax, part))))
         self.wheels = [(area.move(offset), lambda n, pos: self._zoom(live, n, pos[0] - offset[0]))]
+        stuck = self._stuck(radio, live)
+        self.bar.draw(surf, strip, lo, hi, self._capture(live) if stuck else BAND, m, offset, hits, self.wheels,
+                      lambda f: self._go(radio, live, f), lambda n: self._go(radio, live, (lo + hi) / 2 + n * (hi - lo) / 2),
+                      stuck, log=not stuck)
         if self.view is not None:
             w = font(13, True).size("Reset view")[0] + 22
             button(surf, hits, offset, plot.right - w - 6, plot.y + 6, "Reset view", self._reset)
@@ -256,6 +266,14 @@ class Viewer:
         shift = max(0.0, limits[0] - lo) or min(0.0, limits[1] - hi)
         self.view = (lo + shift, hi + shift)
 
+    def _go(self, radio, live, mhz):
+        """Centre the chart on a frequency (the scroll bar)."""
+        cap = self._capture(live)
+        lo, hi = self.view or cap
+        stuck = self._stuck(radio, live)
+        if not (stuck and self.view is None):         # then everything there is already shows
+            self._place(mhz - (hi - lo) / 2, mhz + (hi - lo) / 2, cap if stuck else BAND)
+
     def _zoom(self, live, steps, x):
         if self.drag is not None or self.pan is not None or self.axis is None:
             return
@@ -286,6 +304,7 @@ class Viewer:
             x0, lo, hi = self.pan
             shift = (x0 - sp.mouse_in(offset, scale)[0]) / self.axis.w * (hi - lo)
             self._place(lo + shift, hi + shift, self._capture(live) if self._stuck(radio, live) else BAND)
+        self.bar.follow(sp.mouse_in(offset, scale), lambda f: self._go(radio, live, f))
         if self.view != self._sent and time.monotonic() - self._sent_t > 0.2:
             v = self.view
             radio.send(cmd="view", lo=v[0] * 1e6 if v else None, hi=v[1] * 1e6 if v else None)
@@ -293,6 +312,7 @@ class Viewer:
 
     def _fresh(self):
         self.drag = self.pan = self.view = self._sent = self.axis = None
+        self.bar.held = None
         self._sent_t, self.wheels, self.area = 0.0, [], pygame.Rect(0, 0, 0, 0)
 
     @staticmethod
@@ -360,10 +380,10 @@ class Viewer:
             text(surf, fmt_age(age) + " ago", (inner.right, y), DIM, 12, right=True)
             y += 18
 
-    def _side(self, surf, radio, live, r, offset, hits, mhz, rds, play):
+    def _side(self, surf, radio, live, r, offset, hits, mhz, rds, play, sig, tuned):
         pygame.draw.rect(surf, PANEL, r, border_radius=8)
         pygame.draw.rect(surf, GRID, r, 1, border_radius=8)
-        sig, x, y, w = self.sig, r.x + 14, r.y + 12, r.w - 28
+        x, y, w = r.x + 14, r.y + 12, r.w - 28
         rows = [("What", sig["what"])]
         if rds.get("genre"):
             rows.append(("Format", rds["genre"]))
@@ -396,8 +416,8 @@ class Viewer:
         y = box.bottom + 12
 
         if live.get("away"):
-            for ln in wrap("You've moved away from this signal, so its sound is paused. Click a signal to listen to it, or "
-                           "Reset view to go back.", w, 12):
+            for ln in wrap(f"You've moved away from {tuned:.3f} MHz, so its sound is paused. Click a signal on the chart "
+                           "to listen to it, or Reset view to go back.", w, 12):
                 text(surf, ln, (x, y), AMBER, 12)
                 y += 15
             y += 8

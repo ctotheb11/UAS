@@ -162,6 +162,9 @@ frequency live (24 to 1766 MHz).
 Narrow FM 12.5 kHz, AM 9 kHz). To set your own, press on one side of a signal, drag across it and
 release: anything from 2 to 230 kHz. It can't include cell phone or pager frequencies.
 
+**Scroll bar.** The strip under the numbers, on the RTL-SDR page and in the live view, stands for the whole
+24-1766 MHz. Drag its handle or click a place to go there; the wheel over it moves in small steps.
+
 **Moving and zooming.** Hold the right button and drag to slide the live chart along the frequencies; the dongle
 retunes as you go. The mouse wheel zooms around the pointer, from 2.2 MHz down to 10 kHz. If the signal
 you're listening to leaves the chart, its sound pauses until you come back (*Reset view*) or click another.
