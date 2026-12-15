@@ -336,7 +336,7 @@ def draw_tiles(surf, svc, sigs, ble, rect, hit):
         tiles.append(("Wi-Fi networks", len(nets), sp.SENSOR_COL["wifi"], "names, channels, addresses", ("wifi", None)))
     if ble:
         n = sum(1 for d in ble if d["kind"] == "tracker")
-        tiles.append(("Bluetooth devices", len(ble), sp.SENSOR_COL["ble"],
+        tiles.append(("Bluetooth", len(ble), sp.SENSOR_COL["ble"],
                       f"{n} trackers" if n else "phones, watches, PCs...", ("ble", None)))
     drones = len(svc.tracker.drones())
     if drones:

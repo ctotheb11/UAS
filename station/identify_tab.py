@@ -336,7 +336,8 @@ class IdentifyView:
         ax = sp.Axis(plot.x, plot.w, 2399, 2485)
         sp.frame(surf, plot, ax, 70, marks=False, unit=False)
         pal = [(70, 205, 130), (90, 170, 245), (235, 180, 60), (180, 130, 240), (235, 110, 120), (80, 210, 220)]
-        for g in sorted(nets, key=lambda g: g["rssi"]):
+        named = []                                   # where names already are, so they don't overlap
+        for g in sorted(nets, key=lambda g: -g["rssi"]):
             col = MINE_COL if g["mine"] else KIND_COL.get(g["kind"]) or pal[sum(map(ord, g["key"])) % len(pal)]
             for c in g["channels"]:
                 if c not in sp.CHANNEL_MHZ:
@@ -344,12 +345,17 @@ class IdentifyView:
                 sp.hump(surf, plot, ax, sp.CHANNEL_MHZ[c], 20, g["rssi"] + 100, 70, col, fill=False)
                 if labels and g["ssid"] and c == g["channel"] and g["rssi"] > -80:
                     y = plot.bottom - int((g["rssi"] + 100) / 70 * (plot.h - 4)) - 13
-                    text(surf, g["ssid"], (int(ax.px(sp.CHANNEL_MHZ[c])), max(plot.y, y)), col, 11, center=True, maxw=120)
+                    spot = pygame.Rect(int(ax.px(sp.CHANNEL_MHZ[c])) - 62, max(plot.y, y), 124, 13)
+                    while spot.collidelist(named) >= 0:
+                        spot.y += 13
+                    if spot.bottom < plot.bottom:
+                        named.append(spot)
+                        text(surf, g["ssid"], (spot.centerx, spot.y), col, 11, center=True, maxw=120)
         step = ax.px(2405) - ax.px(2400)
         for c, f in sp.CHANNEL_MHZ.items():
             x, on, b = int(ax.px(f)), self.channel == c, busy.get(c)
             text(surf, f"ch {c}", (x, plot.bottom + 2), AMBER if on else FG, 12, on, center=True)
-            text(surf, f"{f}" + (f"  {b:.0f}% busy" if b is not None and step > 70 else ""), (x, plot.bottom + 16), DIM, 10,
+            text(surf, f"{b:.0f}% busy" if b is not None else f"{f}", (x, plot.bottom + 16), DIM, 10,
                  center=True)
             self.hits.append((pygame.Rect(x - step // 2, plot.y, step, plot.h + 30).move(offset),
                               lambda _p, c=c: setattr(self, "channel", None if self.channel == c else c)))

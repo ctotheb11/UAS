@@ -187,7 +187,7 @@ class RadioService:
             if self._rows % 25 == 0:
                 self.analyze(now)
         elif k == "live":
-            self.last_t = time.monotonic()
+            self.last_t, self.problem = time.monotonic(), ""
             if e.get("ended"):
                 self.live = dict(self.live, ended=True, pos=e["pos"])
                 return
@@ -196,7 +196,7 @@ class RadioService:
             self.wf.append(db)
         elif k == "doing":
             self.doing = e["what"]
-            self.last_t = time.monotonic()
+            self.last_t, self.problem = time.monotonic(), ""
         elif k == "swept":
             self.sweeps += 1
             self.analyze(now)
