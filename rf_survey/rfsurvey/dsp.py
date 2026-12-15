@@ -75,12 +75,21 @@ class Demod:
     """One signal out of a capture, as 48 kHz sound. mode: wfm (broadcast FM), nfm (two-way radio,
     weather radio), am (aircraft). Returns mono, or (samples, 2) when `stereo` is True and the mode is wfm."""
     WIDTH = {"wfm": 200e3, "nfm": 12.5e3, "am": 9e3}
+    MIN_WIDTH, MAX_WIDTH = 2e3, 230e3
 
-    def __init__(self, rate: float, block: int, mode: str, stereo: bool = False):
+    def __init__(self, rate: float, block: int, mode: str, stereo: bool = False, width: float | None = None):
+        """width: Hz to listen to, instead of the mode's usual one."""
         self.mode = mode
+        self.custom = width is not None
+        self.width = min(self.MAX_WIDTH, max(self.MIN_WIDTH, width)) if self.custom else self.WIDTH[mode]
         self.stereo, self.blend = stereo, 0.0        # blend: 0 = mono, 1 = full stereo
-        self.mpx_rate = 240_000 if mode == "wfm" else AUDIO_RATE
+        self.mpx_rate = 240_000 if mode == "wfm" or self.width > 40e3 else AUDIO_RATE
         cut, trans = {"wfm": (95e3, 22e3), "nfm": (6.5e3, 2.5e3), "am": (4.5e3, 1.5e3)}[mode]
+        if self.custom:
+            cut = self.width / 2
+            trans = min(max(300.0, 0.15 * self.width), self.mpx_rate / 2 - cut)
+        voice = min(15e3, max(1200.0, 0.27 * self.width if mode == "nfm" else 0.4 * self.width)) if self.custom else 3400
+        self.dev = 75e3 if mode == "wfm" else 0.4 * self.width          # how far the signal swings, for loudness
         self.chan = Channel(rate, self.mpx_rate, block, cut, trans)
         b = int(block * self.mpx_rate / rate)
         if mode == "wfm":
@@ -88,9 +97,9 @@ class Demod:
             self.diff = Channel(self.mpx_rate, AUDIO_RATE, b, 15e3, 2e3, _deemphasis(75e-6))
             self.pilot = Channel(self.mpx_rate, AUDIO_RATE, b, 200, 200)
         elif mode == "nfm":
-            self.audio = Channel(AUDIO_RATE, AUDIO_RATE, b, 3400, 600, _highpass(300))
+            self.audio = Channel(self.mpx_rate, AUDIO_RATE, b, voice, 600, _highpass(300 if voice < 6000 else 60))
         else:
-            self.audio = Channel(AUDIO_RATE, AUDIO_RATE, b, 3400, 800, _highpass(200))
+            self.audio = Channel(self.mpx_rate, AUDIO_RATE, b, voice, 800, _highpass(200 if voice < 6000 else 60))
         self.last = np.complex64(0)
         self.gain = 1.0
         self.mpx = None
@@ -105,10 +114,13 @@ class Demod:
             return np.tanh(out * self.gain).astype(np.float32)
         joined = np.concatenate(([self.last], y))
         self.last = y[-1]
-        dev = 75e3 if self.mode == "wfm" else 5e3
-        fm = np.angle(joined[1:] * np.conj(joined[:-1])) * (self.mpx_rate / (2 * np.pi * dev))
+        fm = np.angle(joined[1:] * np.conj(joined[:-1])) * (self.mpx_rate / (2 * np.pi * self.dev))
         self.mpx = fm
         out = self.audio(fm).real
+        if self.custom and self.mode == "nfm":         # unknown swing: even the loudness out, within reason
+            want = min(8.0, 0.12 / max(float(np.sqrt(np.mean(out ** 2))), 1e-5))
+            self.gain += (want - self.gain) * (0.5 if want < self.gain else 0.08)
+            out = out * self.gain
         if self.mode == "wfm" and (self.stereo or self.blend):
             d = self._difference(fm)
             out = np.stack([out + d, out - d], 1)

@@ -155,7 +155,13 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 | Cell phones, Wi-Fi and Bluetooth data | encrypted: identified, never decoded |
 | Pagers, cellular | listening is barred by US law: no sound and no recording |
 
+**Choosing the band.** A click on the live chart listens with the usual width (Wide FM 200 kHz,
+Narrow FM 12.5 kHz, AM 9 kHz). To set your own, press on one side of a signal, drag across it and
+release: anything from 2 to 230 kHz. It can't include cell phone or pager frequencies.
+
 ### Recordings
+
+**RENAME** and **DELETE** are on each row; deleted recordings go to the Recycle Bin.
 
 Saved in `RF Recordings` in your user folder (outside OneDrive), about 290 MB a minute. Recording
 stops by itself only if the disk gets down to 5 GB free.

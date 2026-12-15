@@ -416,11 +416,16 @@ class Station:
             self.state["window"] = list(size)
         elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
             self.click((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
+        elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1:
+            self.idv.release((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
         elif ev.type == pygame.MOUSEWHEEL:
             if self.tab == "identify" and not self.show_alerts:
                 m = pygame.mouse.get_pos()
                 self.idv.wheel(ev.y, (int(m[0] / self.eff_scale), int(m[1] / self.eff_scale)))
         elif ev.type == pygame.KEYDOWN:
+            if self.tab == "identify" and self.idv.typing and not self.eng.armed:
+                self.idv.key(ev)
+                return True
             if ev.mod & pygame.KMOD_CTRL:
                 if ev.key == pygame.K_m:
                     self.toggle_sound()

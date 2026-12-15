@@ -174,6 +174,12 @@ def may_record(mhz: float) -> bool:
     return service_at(mhz).access not in ("encrypted", "private")
 
 
+def may_listen(mhz: float, width_mhz: float = 0.0) -> bool:
+    """False when any part of the chosen band is private (cellular, pagers...). Bands are far wider than a
+    selection can be, so both ends and the middle cover it."""
+    return all(may_record(mhz + k * width_mhz / 2) for k in (-1, 0, 1))
+
+
 def tv_channels():
     for ch in range(2, 37):
         lo = (54 + (ch - 2) * 6 if ch <= 4 else 76 + (ch - 5) * 6 if ch <= 6 else

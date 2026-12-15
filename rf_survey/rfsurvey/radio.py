@@ -311,13 +311,13 @@ class Sensors:
 class Recorder:
     """Writes the capture, the sound (WAV) and a small description next to each other, until it's stopped."""
 
-    def __init__(self, src, freq_hz: float, mode, label: str):
+    def __init__(self, src, freq_hz: float, mode, label: str, width=None):
         self.done = 0                                # blocks of 0.1 s
         REC_DIR.mkdir(parents=True, exist_ok=True)
         if self.full():
             raise RuntimeError("not enough free disk space to record")
         self.path = REC_DIR / f"{time.strftime('%Y-%m-%d_%H%M%S')}_{freq_hz / 1e6:.3f}MHz.cu8"
-        self.meta = dict(center=src.center, rate=src.rate, freq_mhz=freq_hz / 1e6, mode=mode, label=label,
+        self.meta = dict(center=src.center, rate=src.rate, freq_mhz=freq_hz / 1e6, mode=mode, label=label, width=width,
                          started=time.strftime("%Y-%m-%d %H:%M:%S"), seconds=0)
         self.f = open(self.path, "wb")
         self.wav = None
@@ -547,14 +547,21 @@ class Engine:
         sensors = Sensors(freq / 1e6, src.rate) if mode == "ism" else None
         self.speaker.clear()
 
-        def tune(f, m=None):
-            legal = signals.audio_mode(f / 1e6)
+        def tune(f, m=None, width=None):
+            """width (Hz): the band the user dragged out, or None for the mode's usual one."""
+            usual = signals.audio_mode(f / 1e6)
             st["freq"] = f
-            st["mode"] = (m if m in ("wfm", "nfm", "am") and legal else legal) if src.rate == RATE else mode
-            st["dem"] = dsp.Demod(src.rate, src.block, st["mode"]) if st["mode"] in ("wfm", "nfm", "am") else None
+            m = m if m in ("wfm", "nfm", "am") else None
+            if not signals.may_listen(f / 1e6, (width or 0) / 1e6):
+                m, usual = None, None
+                if width:
+                    emit("note", text="Part of that band is private (cell phones or pagers), so it has no sound.")
+            st["mode"] = (m or usual) if src.rate == RATE else mode
+            st["dem"] = dsp.Demod(src.rate, src.block, st["mode"], width=width) if st["mode"] in ("wfm", "nfm", "am") \
+                else None
             st["rds"] = dsp.Rds(240_000, src.block // 10) if st["mode"] == "wfm" else None
             self.speaker.clear()
-        tune(freq, mode)
+        tune(freq, mode, src.meta.get("width") if play else None)
 
         def job(cmd):
             k = cmd["cmd"]
@@ -569,7 +576,7 @@ class Engine:
                         emit("note", text="Stop the recording first to tune further away.")
                         return
                     src.retune(f + OFFSET)
-                tune(f, cmd.get("mode"))
+                tune(f, cmd.get("mode"), cmd.get("width"))
             elif k == "mute":
                 st["mute"] = bool(cmd["on"])
                 self.speaker.clear()
@@ -583,7 +590,8 @@ class Engine:
                     emit("note", text="Recording is off for this band: it's private by law and encrypted.")
                     return
                 try:
-                    st["rec"] = Recorder(src, st["freq"], st["mode"], cmd.get("label", ""))
+                    st["rec"] = Recorder(src, st["freq"], st["mode"], cmd.get("label", ""),
+                                         st["dem"].width if st["dem"] is not None and st["dem"].custom else None)
                 except (OSError, RuntimeError) as exc:
                     emit("note", text=f"can't record: {exc}")
             elif k == "stop_record" and st["rec"]:
@@ -609,7 +617,7 @@ class Engine:
                 iq = dsp.to_iq(raw)
                 off = st["freq"] - src.center
                 db = dsp.psd(iq if off else iq - iq.mean(), CELLS)     # without the receiver's own centre spike
-                width = dsp.Demod.WIDTH.get(st["mode"], 50e3)
+                width = st["dem"].width if st["dem"] is not None else 50e3
                 snr = dsp.channel_snr(db, src.rate, off, width)
                 audio = None
                 if st["dem"] is not None:
@@ -617,11 +625,11 @@ class Engine:
                     audio = st["dem"](iq, off)
                     if audio.ndim == 1:
                         audio = np.stack([audio, audio], 1)
-                    if st["mode"] != "wfm":         # two-way channels are silent between calls: mute the hiss
+                    if st["mode"] != "wfm" and not st["dem"].custom:         # two-way channels are silent between calls: mute the hiss
                         st["hold"] = 8 if snr >= 9 else max(0, st["hold"] - 1)
                         if not st["hold"]:
                             audio = np.zeros_like(audio)
-                    st["open"] = st["mode"] == "wfm" or st["hold"] > 0
+                    st["open"] = st["mode"] == "wfm" or st["dem"].custom or st["hold"] > 0
                     if not st["mute"]:
                         self.speaker.push(audio)
                     if st["rds"] is not None:
@@ -638,6 +646,7 @@ class Engine:
                     emit("note", text="Recording stopped and saved: the disk is nearly full.")
                 emit("live", center=src.center, rate=src.rate, freq=st["freq"], mode=st["mode"], snr=round(snr, 1),
                      open=st["open"], db=pack(db), loud=round(float(np.sqrt(np.mean(audio ** 2))), 3) if audio is not None else 0,
+                     width=width, custom=st["dem"] is not None and st["dem"].custom,
                      stereo=st["dem"] is not None and st["dem"].blend > 0.3,
                      sound="ok" if self.speaker.ready else "none", lost=getattr(src, "lost", 0),
                      rec=st["rec"].done / 10 if st["rec"] else None, pos=src.pos / 10 if play else None)

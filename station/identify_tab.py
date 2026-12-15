@@ -19,7 +19,7 @@ from rfsurvey.identify import network_groups
 
 from . import spectrum as sp
 from . import viewable
-from .radio import recordings
+from .radio import delete_recording, recordings, rename_recording
 from .rf import LIGHT
 from .ui import (BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PURPLE, PANEL, text, panel, Button, sparkline,
                  fmt_age, dot)
@@ -91,6 +91,7 @@ class IdentifyView:
         self.wheels = []                  # (window rect, do(steps, pos))
         self.box_hit = pygame.Rect(0, 0, 0, 0)
         self._recs, self._recs_t = [], -10.0
+        self.dialog = None                # {"do": "rename" / "delete", "rec", "text", "error"} on Recordings
         self.svc = None
 
     # -- input -------------------------------------------------------------
@@ -111,6 +112,44 @@ class IdentifyView:
                 do(pos)
                 return ""
         return None
+
+    def release(self, pos):
+        """Mouse button up: finishes a drag on the live chart."""
+        if self.viewing and self.svc is not None:
+            self.viewer.release(self.svc.radio, pos[0])
+        self.viewer.drag = None
+
+    @property
+    def typing(self) -> bool:
+        return bool(self.dialog) and self.page == "rec" and not self.viewing
+
+    def key(self, ev):
+        """Keys while a recording's dialog is open."""
+        d = self.dialog
+        if ev.key == pygame.K_ESCAPE:
+            self._dialog(None)
+        elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            if d["do"] == "rename":                  # deleting takes a click
+                self._apply()
+        elif d["do"] == "rename":
+            if ev.key == pygame.K_BACKSPACE:
+                d["text"] = "" if d.pop("fresh", False) else d["text"][:-1]
+            elif ev.unicode and ev.unicode.isprintable() and not ev.mod & (pygame.KMOD_CTRL | pygame.KMOD_META):
+                d["text"] = (ev.unicode if d.pop("fresh", False) else d["text"] + ev.unicode)[:80]
+            d["error"] = ""
+
+    def _dialog(self, do, rec=None):
+        self.dialog = do and dict(do=do, rec=rec, text=rec.get("label") or "", fresh=True, error="")
+        pygame.key.set_repeat(*((400, 35) if do == "rename" else (0, 0)))
+
+    def _apply(self):
+        d = self.dialog
+        err = rename_recording(d["rec"], d["text"]) if d["do"] == "rename" else delete_recording(d["rec"])
+        self._recs_t = -10.0
+        if err:
+            d["error"] = err
+        else:
+            self._dialog(None)
 
     def wheel(self, steps, pos):
         if self.sel:
@@ -140,6 +179,9 @@ class IdentifyView:
         if self.viewing and self.svc is not None:
             self.svc.radio.back()
         self.viewing = False
+        self.viewer.drag = None
+        if self.dialog:
+            self._dialog(None)
 
     def escape(self) -> bool:
         if self.sel:
@@ -210,8 +252,9 @@ class IdentifyView:
             self.current_view = None
 
     # -- a list with columns --------------------------------------------------
-    def _table(self, surf, rect, name, cols, rows, offset, empty, sort=None):
-        """cols: (title, width share, sort key or None); rows: (cells [(text, colour)], do, badge or None)."""
+    def _table(self, surf, rect, name, cols, rows, offset, empty, sort=None, tools=()):
+        """cols: (title, width share, sort key or None); rows: (cells [(text, colour)], do, badge or None).
+        tools: (label, do(row number)) small buttons after the badge."""
         r = pygame.Rect(rect)
         total = sum(c[1] for c in cols)
         xs, x = [], float(r.x)
@@ -245,6 +288,11 @@ class IdentifyView:
                 pygame.draw.rect(surf, (20, 70, 80) if badge != "LOOK" else GRID, b, border_radius=4)
                 text(surf, badge, (b.centerx, b.y + 1), CYAN if badge != "LOOK" else DIM, 11, True, center=True)
             self.hits.append((line.move(offset), lambda _p, d=do: d()))
+            for k, (label, act) in enumerate(tools):
+                b = pygame.Rect(xs[-1][0] + 80 + 72 * k, y + 2, 66, ROW - 4)
+                pygame.draw.rect(surf, (90, 40, 46) if label == "DELETE" else GRID, b, border_radius=4)
+                text(surf, label, (b.centerx, b.y + 1), FG, 11, True, center=True)
+                self.hits.append((b.move(offset), lambda _p, act=act, i=i: act(top + i)))
         if len(rows) > fit:
             bar = pygame.Rect(area.right - 7, area.y, 4, fit * ROW)
             pygame.draw.rect(surf, GRID, bar, border_radius=2)
@@ -461,9 +509,48 @@ class IdentifyView:
                   (f"{r['seconds']:.0f} s", DIM), (f"{r['size'] / 1e6:.0f} MB", DIM),
                   ("yes (WAV)" if r["wav"] else "-", DIM), ("", DIM)], lambda r=r: go(r), "OPEN") for r in self._recs]
         self._table(surf, (body.x + 8, body.y + 42, body.w - 8, body.h - 42), "rec",
-                    [("Recorded", 20, None), ("MHz", 12, None), ("What", 34, None), ("Length", 9, None), ("Size", 10, None),
-                     ("Sound file", 12, None), ("", 8, None)], rows, offset,
-                    "Nothing recorded yet. Open a signal on the RTL-SDR page and press Start recording.")
+                    [("Recorded", 18, None), ("MHz", 9, None), ("Name", 34, None), ("Length", 8, None), ("Size", 9, None),
+                     ("Sound file", 10, None), ("", 21, None)], rows, offset,
+                    "Nothing recorded yet. Open a signal on the RTL-SDR page and press Start recording.",
+                    tools=(("RENAME", lambda i: self._dialog("rename", self._recs[i])),
+                           ("DELETE", lambda i: self._dialog("delete", self._recs[i]))))
+        if self.dialog:
+            self._draw_dialog(surf, offset)
+
+    def _draw_dialog(self, surf, offset):
+        d, (W, H) = self.dialog, surf.get_size()
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 150))
+        surf.blit(shade, (0, 0))
+        box = pygame.Rect(W // 2 - 260, H // 2 - 100, 520, 178)
+        pygame.draw.rect(surf, PANEL, box, border_radius=10)
+        pygame.draw.rect(surf, BLUE, box, 1, border_radius=10)
+        self.wheels = []
+        self.hits = [(surf.get_rect().move(offset), lambda _p: None)]         # nothing behind it can be clicked
+        x, y, rec = box.x + 20, box.y + 16, d["rec"]
+        if d["do"] == "rename":
+            text(surf, "Rename recording", (x, y), FG, 18, True)
+            field = pygame.Rect(x, y + 36, box.w - 40, 30)
+            pygame.draw.rect(surf, BG, field, border_radius=5)
+            pygame.draw.rect(surf, BLUE, field, 1, border_radius=5)
+            shown = d["text"]
+            while shown and sp.font(15).size(shown)[0] > field.w - 24:        # keep the end in view
+                shown = shown[1:]
+            if d.get("fresh") and shown:                                      # typing replaces it
+                pygame.draw.rect(surf, (36, 66, 92), (field.x + 6, field.y + 5, sp.font(15).size(shown)[0] + 4, 20))
+            w = text(surf, shown, (field.x + 8, field.y + 7), FG, 15)
+            if time.time() % 1 < 0.6:
+                pygame.draw.line(surf, FG, (field.x + 10 + w, field.y + 6), (field.x + 10 + w, field.y + 23))
+            note, go = "Renames the files in the RF Recordings folder too.", "Rename"
+        else:
+            text(surf, "Delete this recording?", (x, y), FG, 18, True)
+            text(surf, f"{rec.get('label') or '-'}   {rec['started']}   {rec['size'] / 1e6:,.0f} MB", (x, y + 40), CYAN, 14,
+                 maxw=box.w - 40)
+            note, go = "It goes to the Recycle Bin. Empty that to free the space.", "Delete"
+        text(surf, d["error"] or note, (x, y + 78), RED if d["error"] else DIM, 12, maxw=box.w - 40)
+        bx = button(surf, self.hits, offset, x, box.bottom - 44, go, self._apply, active=go == "Rename",
+                    col=(170, 40, 48) if go == "Delete" else None, w=100)
+        button(surf, self.hits, offset, bx, box.bottom - 44, "Cancel", lambda: self._dialog(None), w=100)
 
     def _details(self, surf, offset, state, history, nets, talk, ble):
         kind, key = self.sel

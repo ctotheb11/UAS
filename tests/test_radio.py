@@ -148,6 +148,48 @@ def test_sound_plays_at_the_right_speed(monkeypatch):
         pygame.mixer.quit()
 
 
+def test_any_band_can_be_chosen():
+    t = np.arange(BLOCK * 6) / RATE
+    for width, swing in ((40e3, 14e3), (90e3, 35e3)):              # between narrow and wide FM
+        sig = 0.4 * np.exp(1j * (-swing / 1000 * np.cos(2 * np.pi * 1000 * t)))
+        near = 0.4 * np.exp(2j * np.pi * (width * 0.9) * t)          # a neighbour just outside the band
+        iq = sig + near
+        raw = np.clip(np.stack([iq.real, iq.imag], 1).ravel() * 127.5 + 127.5, 0, 255).astype(np.uint8)
+        dem = dsp.Demod(RATE, BLOCK, "nfm", width=width)
+        x = np.concatenate([dem(dsp.to_iq(raw[i * 2 * BLOCK:(i + 1) * 2 * BLOCK]), 0) for i in range(6)])[9600:]
+        tone = 2 * abs(np.mean(x * np.exp(-2j * np.pi * 1000 * np.arange(len(x)) / dsp.AUDIO_RATE))) ** 2
+        assert tone > 0.9 * np.mean(x ** 2), width                    # nearly all of the sound is the tone
+
+
+def test_a_chosen_band_never_reaches_private_frequencies():
+    assert signals.may_listen(98.3, 0.23) and signals.may_listen(615, 0.1)
+    assert not signals.may_listen(616.95, 0.2)                       # its top end is in the cellular band
+    assert not signals.may_listen(928.05, 0.2) and not signals.may_listen(750, 0.01)
+
+
+def _fake_recording(folder, stem, label):
+    for e in (".cu8", ".wav"):
+        (folder / (stem + e)).write_bytes(b"x")
+    (folder / (stem + ".json")).write_text(json.dumps(dict(label=label, started="2026-12-15 10:00:00", freq_mhz=98.3,
+                                                           seconds=5, mode="wfm")))
+
+
+def test_rename_and_delete_recordings(tmp_path, monkeypatch):
+    from station import radio
+    monkeypatch.setattr(radio, "REC_DIR", tmp_path)
+    _fake_recording(tmp_path, "a_98.300MHz", "XHPX")
+    _fake_recording(tmp_path, "b", "other")
+    rec = next(r for r in radio.recordings() if r["label"] == "XHPX")
+    assert "already" in radio.rename_recording(rec, "b") and "name" in radio.rename_recording(rec, " ?* ")
+    assert radio.rename_recording(rec, 'Ad: v1.2 "test"') == ""
+    assert {p.name for p in tmp_path.glob("Ad*")} == {"Ad v1.2 test" + e for e in (".cu8", ".wav", ".json")}
+    rec = next(r for r in radio.recordings() if r["label"] == "Ad v1.2 test")
+    binned = []
+    monkeypatch.setattr(radio, "_recycle", lambda p: (binned.append(p), os.remove(p)) and True)
+    assert radio.delete_recording(rec) == "" and len(binned) == 3
+    assert [r["label"] for r in radio.recordings()] == ["other"]
+
+
 def test_client_turns_events_into_a_list():
     from station.radio import RadioService
     r = RadioService(autostart=None)                # no engine: feed it by hand
@@ -204,6 +246,48 @@ def test_flight_controls_only_on_fly(monkeypatch, tmp_path):
         st.set_tab("rf")                             # Backspace still disarms anywhere
         st.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_BACKSPACE, mod=0))
         assert not st.eng.armed
+    finally:
+        st.close()
+
+
+def test_drag_selects_a_band_and_dialogs_take_the_keys(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    from station import radio
+    monkeypatch.setattr(radio, "REC_DIR", tmp_path)
+    _fake_recording(tmp_path, "one", "old")
+    r, sent = st.rf.radio, []
+    r.send, r.on = lambda **c: sent.append(c), True
+
+    def mouse(kind, x, y=250):
+        st.handle(pygame.event.Event(kind, button=1, pos=(x, y)))
+    try:
+        st.click_target(("signal", dict(freq_mhz=146.5, width_mhz=0.02, kind="ham", what="x", access="open", mode="nfm",
+                                        name="", above_floor_db=20)))
+        r.feed(dict(e="live", freq=146.5e6, db=base64.b64encode(bytes(1024)).decode(), rate=RATE, center=146.75e6, mode="nfm",
+                    snr=20, open=True, loud=0.1, sound="ok", rec=None, width=12500, custom=False))
+        st.draw(win, True)
+        mouse(pygame.MOUSEBUTTONDOWN, 300)
+        st.draw(win, True)
+        assert sent[-1]["cmd"] == "listen"                           # nothing happens until release
+        mouse(pygame.MOUSEBUTTONUP, 340)
+        assert sent[-1]["cmd"] == "tune" and 80e3 < sent[-1]["width"] < 120e3 and sent[-1]["mode"] == "nfm"
+        mouse(pygame.MOUSEBUTTONDOWN, 300)
+        mouse(pygame.MOUSEBUTTONUP, 302)
+        assert "width" not in sent[-1]                               # a plain click: the usual width
+
+        st.idv.show("rec")
+        st.draw(win, True)
+        st.idv._dialog("rename", st.idv._recs[0])
+        for ch in "new":
+            st.handle(pygame.event.Event(pygame.KEYDOWN, key=ord(ch), mod=0, unicode=ch))
+        st.draw(win, True)
+        st.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0, unicode="\r"))
+        assert st.idv.dialog is None and (tmp_path / "new.cu8").exists()
+        st.draw(win, True)
+        st.idv._dialog("delete", st.idv._recs[0])
+        st.draw(win, True)
+        st.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, unicode=""))
+        assert st.idv.dialog is None and (tmp_path / "new.cu8").exists()
     finally:
         st.close()
 

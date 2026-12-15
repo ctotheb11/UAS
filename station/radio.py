@@ -360,6 +360,63 @@ class RadioService:
         self._end()
 
 
+PARTS = (".cu8", ".wav", ".json")            # one recording; the .json last, as that's what lists it
+
+
+def clean_name(name: str) -> str:
+    """What was typed, as something Windows accepts as a file name."""
+    name = "".join(c for c in name if c.isprintable() and c not in '<>:"/\\|?*').strip(" .")[:80].strip(" .")
+    if name.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"{d}{i}" for d in ("COM", "LPT") for i in range(10))}:
+        name = "_" + name
+    return name
+
+
+def rename_recording(rec: dict, name: str) -> str:
+    """Renames the recording's files and its title. Returns "" or what went wrong."""
+    name = clean_name(name)
+    old = Path(rec["path"])
+    if not name:
+        return "type a name first"
+    files = [(old.with_suffix(e), old.with_name(name + e)) for e in PARTS if old.with_suffix(e).exists()]
+    if name != old.stem:
+        if name.lower() != old.stem.lower() and any(old.with_name(name + e).exists() for e in PARTS):
+            return "another recording already has that name"
+        done = []
+        try:
+            for a, b in files:
+                a.rename(b)
+                done.append((a, b))
+        except OSError as exc:
+            for a, b in reversed(done):            # all of it or none of it
+                b.rename(a)
+            return f"couldn't rename it ({exc.strerror})"
+    path = old.with_name(name + ".json")
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(dict(meta, label=name), indent=1), encoding="utf-8")
+    return ""
+
+
+def delete_recording(rec: dict) -> str:
+    """Moves the recording's files to the Recycle Bin. Returns "" or what went wrong."""
+    files = [p for e in PARTS if (p := Path(rec["path"]).with_suffix(e)).exists()]
+    for p in files:
+        if not _recycle(str(p)):
+            return f"couldn't delete {p.name}: is it open in another program?"
+    return ""
+
+
+def _recycle(path: str) -> bool:
+    from ctypes import wintypes as w
+
+    class Op(ctypes.Structure):
+        _fields_ = [("hwnd", w.HWND), ("func", w.UINT), ("src", w.LPCWSTR), ("dst", w.LPCWSTR), ("flags", ctypes.c_ushort),
+                    ("aborted", w.BOOL), ("maps", ctypes.c_void_p), ("title", w.LPCWSTR)]
+    src = ctypes.create_unicode_buffer(path + "\0")                  # a list of one, ended by two zeros
+    # delete; to the Recycle Bin, without windows popping up
+    op = Op(None, 3, ctypes.cast(src, w.LPCWSTR), None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.aborted and not os.path.exists(path)
+
+
 def recordings() -> list[dict]:
     """Saved captures, newest first."""
     out = []
@@ -371,4 +428,4 @@ def recordings() -> list[dict]:
                 out.append(dict(meta, path=str(raw), size=raw.stat().st_size, wav=j.with_suffix(".wav").exists()))
             except (OSError, json.JSONDecodeError):
                 continue
-    return sorted(out, key=lambda r: r["path"], reverse=True)
+    return sorted(out, key=lambda r: r.get("started", ""), reverse=True)

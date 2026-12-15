@@ -9,6 +9,7 @@ import numpy as np
 import pygame
 
 from rfsurvey import signals
+from rfsurvey.dsp import Demod
 from rfsurvey.radio import REC_DIR
 
 from . import spectrum as sp
@@ -39,6 +40,7 @@ def _lut():
 
 
 LUT = _lut()
+DRAG_PX = 5                      # less than this is a click
 
 
 def button(surf, hits, offset, x, y, label, do, active=False, col=None, w=None):
@@ -56,6 +58,7 @@ class Viewer:
     def __init__(self):
         self.sig: dict = {}
         self.rec: dict | None = None
+        self.drag = None                    # (x where the mouse went down, axis, levels)
 
     def open(self, radio, sig):
         self.sig, self.rec = dict(sig), None
@@ -81,6 +84,28 @@ class Viewer:
             s = self._describe(radio, mhz)
         self.sig = s
         radio.send(cmd="tune", freq=mhz * 1e6, mode=mode)
+
+    def select(self, radio, lo, hi, mode=None):
+        """Listen to exactly the band dragged out on the chart."""
+        mhz, width = (lo + hi) / 2, (hi - lo) * 1e6
+        self.sig = self._describe(radio, mhz)
+        if width > Demod.MAX_WIDTH:
+            radio.say(f"The widest band for sound is {Demod.MAX_WIDTH / 1e3:.0f} kHz: using the middle of your selection.")
+        width = min(Demod.MAX_WIDTH, max(Demod.MIN_WIDTH, width))
+        usual = signals.audio_mode(mhz)
+        radio.send(cmd="tune", freq=mhz * 1e6, width=width,
+                   mode=mode or ("am" if usual == "am" else "wfm" if usual == "wfm" and width >= 100e3 else "nfm"))
+
+    def release(self, radio, x):
+        """The mouse button came up on the chart: a click tunes, a drag selects."""
+        if self.drag is None:
+            return
+        (x0, ax, part), self.drag = self.drag, None
+        x = max(ax.x, min(ax.x + ax.w, x))
+        if abs(x - x0) < DRAG_PX:
+            self.tune(radio, self._snap(ax, part, x0))
+        else:
+            self.select(radio, ax.mhz(min(x0, x)), ax.mhz(max(x0, x)))
 
     # -- drawing --------------------------------------------------------------
     def draw(self, surf, svc, offset, hits, scale, back):
@@ -108,7 +133,7 @@ class Viewer:
         data_h = 150 if sig["mode"] in ("ism", "adsb") else 0
         bar_h = 46 if play else 0
         inner = panel(surf, (8, 44, lw, H - 52 - data_h - bar_h), "Recorded spectrum" if play else "Live spectrum",
-                      "wider than one capture: this is its lower edge" if wide else "click a signal to tune to it")
+                      "wider than one capture: this is its lower edge" if wide else "click a signal, or drag across it to set the band")
         self._spectrum(surf, radio, live, inner, offset, hits, scale, live.get("freq", mhz * 1e6) / 1e6, col)
         y = H - data_h - bar_h
         if play:
@@ -156,7 +181,7 @@ class Viewer:
             surf.blit(pygame.transform.scale(s, (fall.w, max(1, fall.h * len(rows) // radio.wf.maxlen))), fall)
             text(surf, "now", (fall.right - 4, fall.y + 2), FG, 11, right=True)
             text(surf, f"{radio.wf.maxlen // 10} s ago", (fall.right - 4, fall.bottom - 14), DIM, 11, right=True)
-        width = {"wfm": 0.2, "nfm": 0.0125, "am": 0.009}.get(live.get("mode"), 0)
+        width = live.get("width", 0) / 1e6 if live.get("mode") in ("wfm", "nfm", "am") else 0
         x0, x1 = ax.px(mhz - width / 2), ax.px(mhz + width / 2)
         for r in (plot, fall):                             # where it's tuned
             if r.h > 0:
@@ -165,11 +190,21 @@ class Viewer:
                 surf.blit(mark, (int(x0), r.y))
         m = sp.mouse_in(offset, scale)
         area = pygame.Rect(plot.x, plot.y, plot.w, fall.bottom - plot.y)
-        if area.collidepoint(m):
+        if self.drag is not None and abs(m[0] - self.drag[0]) >= DRAG_PX:
+            xa, xb = sorted((self.drag[0], max(area.x, min(area.right, m[0]))))
+            fa, fb = self.drag[1].mhz(xa), self.drag[1].mhz(xb)
+            box = pygame.Surface((max(1, xb - xa), area.h), pygame.SRCALPHA)
+            box.fill((*CYAN, 60))
+            surf.blit(box, (xa, area.y))
+            for e in (xa, xb):
+                pygame.draw.line(surf, CYAN, (e, area.y), (e, area.bottom))
+            sp.cursor(surf, area, ax, (max(area.x, min(area.right - 1, m[0])), max(area.y, min(area.bottom - 1, m[1]))),
+                      [f"{(fb - fa) * 1e3:.1f} kHz wide", f"{fa:.4f} - {fb:.4f} MHz, release to listen"])
+        elif area.collidepoint(m):
             f = ax.mhz(m[0])
             sp.cursor(surf, area, ax, m, [f"{f:.4f} MHz", signals.service_at(f).label])
         if live.get("rate") == 2_400_000:
-            hits.append((area.move(offset), lambda pos: self.tune(radio, self._snap(ax, part, pos[0] - offset[0]))))
+            hits.append((area.move(offset), lambda pos: setattr(self, "drag", (pos[0] - offset[0], ax, part))))
 
     @staticmethod
     def _snap(ax, part, x):
@@ -271,8 +306,14 @@ class Viewer:
             text(surf, ln, (x + 8, y + 26 + 15 * i), FG, 12)
         y = box.bottom + 12
 
-        if signals.audio_mode(mhz) and live.get("rate", 2_400_000) == 2_400_000:
-            y = self._sound(surf, radio, live, r, offset, hits, mhz, x, y, w)
+        if live.get("rate", 2_400_000) == 2_400_000:
+            if signals.audio_mode(mhz) or live.get("mode") in ("wfm", "nfm", "am"):
+                y = self._sound(surf, radio, live, r, offset, hits, mhz, x, y, w)
+            elif signals.may_listen(mhz):
+                for ln in wrap("To hear the raw sound of a signal here, drag across it on the chart.", w, 12):
+                    text(surf, ln, (x, y), DIM, 12)
+                    y += 15
+                y += 8
         if play:
             y = self._contents(surf, radio, r, offset, hits, mhz, x, y, w)
         else:
@@ -309,10 +350,23 @@ class Viewer:
         pygame.draw.rect(surf, GREEN, (r.right - 84, y + 4, int(70 * lv), 6), border_radius=3)
         y += 20
         bx = x
+        custom = live.get("custom")
         for m, lab in (("wfm", "Wide FM"), ("nfm", "Narrow FM"), ("am", "AM")):
             bx = button(surf, hits, offset, bx, y, lab, lambda m=m: radio.send(cmd="tune", freq=mhz * 1e6, mode=m),
-                        active=live.get("mode") == m)
+                        active=live.get("mode") == m and not custom)
         y += 34
+        wd = live.get("width", 0) / 1e3
+        if custom:
+            half = live["width"] / 2e6
+            bx = x + 8 + text(surf, f"Your band: {wd:.1f} kHz", (x, y + 6), CYAN, 13, True)
+            am = live.get("mode") == "am"
+            for lab, m in (("FM", "wfm" if wd >= 100 and signals.audio_mode(mhz) == "wfm" else "nfm"), ("AM", "am")):
+                bx = button(surf, hits, offset, bx, y, lab, lambda m=m: self.select(radio, mhz - half, mhz + half, m),
+                            active=am == (m == "am"))
+            y += 34
+        elif wd:
+            text(surf, f"{wd:g} kHz wide. Drag across the chart to set your own.", (x, y), DIM, 11, maxw=w)
+            y += 18
         if live.get("mode") == "wfm":                  # only broadcast FM is sent in stereo
             bx = button(surf, hits, offset, x, y, "Stereo", lambda: radio.set_stereo(True), active=radio.stereo)
             bx = button(surf, hits, offset, bx, y, "Mono", lambda: radio.set_stereo(False), active=not radio.stereo)
