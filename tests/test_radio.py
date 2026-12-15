@@ -488,7 +488,7 @@ def test_scanner_never_visits_private_bands():
     assert all(b - a <= 2.0001 for lo, hi, m in scan.plan(None) if hi > lo for a, b in scan.windows(lo, hi))
 
 
-def test_clicking_a_category_scans_it(monkeypatch, tmp_path):
+def test_scanning_starts_only_from_its_button(monkeypatch, tmp_path):
     sm, st, win, pygame = _station(monkeypatch, tmp_path)
     r, sent = st.rf.radio, []
     r.send, r.on = lambda **c: sent.append(c), True
@@ -516,7 +516,10 @@ def test_clicking_a_category_scans_it(monkeypatch, tmp_path):
     try:
         assert sm.TAB_LABELS["identify"] == "RF SCANNER"
         st.set_tab("identify")
+        assert not r.scan_on
         press("FM radio")
+        assert not r.scan_on and not any(c["cmd"] == "scan" for c in sent)       # only shows it
+        press("Scan FM radio")
         assert sent[-1]["cmd"] == "scan" and sent[-1]["kinds"] == ["fm"] and sent[-1]["stay"] == 5
         r.feed(dict(e="scan", mhz=89.0, mode="wfm"))
         st.draw(win, True)
@@ -539,10 +542,13 @@ def test_clicking_a_category_scans_it(monkeypatch, tmp_path):
         st.idv.leave()
         labels.clear()
         st.draw(win, True)
-        n = len(sent)
+        press("Scan FM radio")
         press(next(k for k in labels if k.startswith("Television")))
-        assert len(sent) == n and "ATSC" in st.idv.no_scan           # nothing to hear: says why instead
+        assert sent[-1]["cmd"] == "auto" and not r.scan_on           # another category ends the scan
+        assert not any(k.startswith("Scan ") for k in labels)        # nothing to hear here
         press(next(k for k in labels if k.startswith("All")))
+        assert not r.scan_on
+        press("Scan everything")
         assert sent[-1]["kinds"] is None
         st.set_tab("rf")
         assert sent[-1]["cmd"] == "auto"                             # leaving the page ends it

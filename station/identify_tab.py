@@ -1,8 +1,8 @@
 """RF SCANNER: each sensor on its own page, with its chart and a list of what it hears.
 
   RTL-SDR     every signal from 24 MHz to 1.77 GHz: exact frequency, name, what it is, whether it's open.
-              Click one to hear it, read it or look at it live, and to record it. Click a category to scan it:
-              it stops 5 s on each thing that can be heard or read.
+              Click one to hear it, read it or look at it live, and to record it. The Scan button runs through
+              the chosen category and stops 5 s on each thing that can be heard or read.
   Wi-Fi       networks and the devices using the airtime, with channels, makers and addresses
   Bluetooth   phones, trackers, headphones... with their addresses
   CC2500      the raw 2.4 GHz spectrum (when fitted)
@@ -18,6 +18,7 @@ import pygame
 
 from rfsurvey import signals
 from rfsurvey.identify import network_groups
+from rfsurvey.scan import plan as can_scan
 
 from . import spectrum as sp
 from . import viewable
@@ -82,7 +83,6 @@ class IdentifyView:
         self.viewer = Viewer()
         self.viewing = False
         self.filter = 0
-        self.no_scan = ""                 # why the category just clicked can't be scanned
         self.zoom = FULL
         self.bar = sp.ScrollBar()         # under the RTL-SDR chart
         self.sort = "freq_mhz"
@@ -196,7 +196,6 @@ class IdentifyView:
         if self.svc is not None and (self.viewing or self.svc.radio.scan_on):
             self.svc.radio.back()
         self.viewing = False
-        self.no_scan = ""
         self.viewer.drag = self.viewer.pan = self.viewer.bar.held = None
         if self.dialog:
             self._dialog(None)
@@ -210,11 +209,16 @@ class IdentifyView:
             return True
         return False
 
-    def _scan(self, i):
-        """A category was clicked: show it, and run through it."""
+    def _category(self, i):
+        """A category was clicked: only show it. A scan never starts by itself, and one of another category ends."""
+        if self.svc.radio.scan_on:
+            self.svc.radio.back()
         self._set_filter(i)
-        name, kinds, _z = FILTERS[i]
-        self.no_scan = "" if self.svc.radio.scan(name, kinds) else NO_SCAN.get(name, "Nothing here can be played or read.")
+
+    def _scan(self):
+        """Run through the category that's shown."""
+        name, kinds, _z = FILTERS[self.filter]
+        self.svc.radio.scan(name, kinds)
 
     def _scan_bar(self, surf, radio, r, offset):
         """What the scanner is doing, with its buttons."""
@@ -223,11 +227,11 @@ class IdentifyView:
         y, name = r.y + 5, FILTERS[self.filter][0]
         add = lambda x, label, do, **kw: button(surf, self.hits, offset, x, y, label, do, **kw)
         if not radio.scan_on:
-            if self.no_scan:
-                text(surf, self.no_scan, (r.x + 12, r.y + 12), AMBER, 12, maxw=r.w - 24)
+            if not can_scan(FILTERS[self.filter][1]):
+                text(surf, NO_SCAN.get(name, "Nothing here can be played or read."), (r.x + 12, r.y + 12), AMBER, 12, maxw=r.w - 24)
                 return
-            x = add(r.x + 8, f"Scan {name}" if self.filter else "Scan everything", lambda: self._scan(self.filter), active=True)
-            text(surf, "Stops 5 seconds on each thing you can hear or read, then moves on. Or click a category above.",
+            x = add(r.x + 8, f"Scan {name}" if self.filter else "Scan everything", self._scan, active=True)
+            text(surf, "Press to start. It stops 5 seconds on each thing you can hear or read, then moves on.",
                  (x + 6, r.y + 12), DIM, 12, maxw=r.right - x - 14)
             return
         at, stop = radio.scanning, radio.scanning.get("stop")
@@ -390,7 +394,7 @@ class IdentifyView:
         for i, (name, kinds, _z) in enumerate(FILTERS):
             n = sum(1 for s in sigs if not kinds or s["kind"] in kinds)
             x = button(surf, self.hits, offset, x, body.y, f"{name} {n}" if n else name,
-                       lambda i=i: self._scan(i), active=self.filter == i)
+                       lambda i=i: self._category(i), active=self.filter == i)
         kinds = FILTERS[self.filter][1]
         sigs = [s for s in sigs if not kinds or s["kind"] in kinds]
         ch = max(190, body.h * 38 // 100)

@@ -145,7 +145,8 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 
 ### Scanning
 
-Click a category (*All, FM radio, Aircraft, Two-way / weather...*) and the dongle runs through it from the bottom up, over
+Choose a category (*All, FM radio, Aircraft, Two-way / weather...*) and press **Scan**. Nothing scans until you do,
+and choosing another category ends a scan. The dongle runs through it from the bottom up, over
 and over. It stops **5 seconds** on anything it can play or decode: voice, music, a sensor, an aircraft.
 Hiss, steady tones, interference and digital data are passed over, and left alone for a few minutes.
 
