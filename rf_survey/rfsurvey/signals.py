@@ -174,6 +174,18 @@ def may_record(mhz: float) -> bool:
     return service_at(mhz).access not in ("encrypted", "private")
 
 
+def spot(mhz: float) -> dict:
+    """A place on the dial where nothing has been heard, described like a signal so it can be opened."""
+    s = service_at(mhz)
+    if s.kind == "fm":                                # stations sit on odd tenths
+        mhz = min(107.9, max(88.1, round(round((mhz - 0.1) * 5) / 5 + 0.1, 1)))
+    mode = s.mode
+    if mode == "ism" and min(abs(mhz - 433.92), abs(mhz - 914.9)) > 0.6:
+        mode = None                                   # the sensor decoder stays on its own frequency: show this one
+    return dict(freq_mhz=round(mhz, 4), width_mhz=0.0, above_floor_db=None, kind=s.kind, what=s.label, access=s.access,
+                mode=mode, name="")
+
+
 def may_listen(mhz: float, width_mhz: float = 0.0) -> bool:
     """False when any part of the chosen band is private (cellular, pagers...). Bands are far wider than a
     selection can be, so both ends and the middle cover it."""

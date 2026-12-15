@@ -345,16 +345,13 @@ class IdentifyView:
                     text(surf, s["name"], (int(px), plot.y + 4), FG, 11, True, center=True, maxw=62)
                     last = px
         m = sp.mouse_in(offset, self.scale)
-        s = sp.nearest(sigs, ax, m[0])
-        f = s["freq_mhz"] if s else ax.mhz(m[0])
-        sp.cursor(surf, plot, ax, m, [f"{f:.3f} MHz  " + ((s["name"] or s["what"]) if s else signals.service_at(f).label),
-                                      "click: open   wheel: zoom" if s else "wheel: zoom"])
+        if plot.collidepoint(m):
+            s = sp.pick(sigs, ax, m[0])
+            sp.cursor(surf, plot, ax, m, [f"{s['freq_mhz']:.3f} MHz  {s['name'] or s['what']}", "click: open   wheel: zoom"])
         ox = offset[0]
 
         def pick(pos):
-            s = sp.nearest(sigs, ax, pos[0] - ox)
-            if s:
-                self.open_signal(svc, s)
+            self.open_signal(svc, sp.pick(sigs, ax, pos[0] - ox))
         self.hits.append((plot.move(offset), pick))
         self.wheels.append((plot.move(offset), lambda n, pos: self._zoom(ax, n, pos[0] - ox)))
 

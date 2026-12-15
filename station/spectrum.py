@@ -24,6 +24,7 @@ KINDS = {          # kind: (colour, name of the group)
     "other": ((125, 130, 140), "Other / unknown"),
 }
 LABELS = [         # what's written above the chart
+    (27.41, 50, "twoway", "Low band"),
     (54, 88, "tv", "TV 2-6"), (88, 108, "fm", "FM radio"), (118, 137, "air", "Aircraft voice"),
     (144, 148, "ham", "Ham"), (150.8, 162.39, "twoway", "Two-way"), (162.39, 162.56, "weather", "Weather"),
     (174, 216, "tv", "TV 7-13"), (225, 400, "mil", "Military air"), (433.05, 434.79, "sensor", "433 sensors"),
@@ -184,17 +185,16 @@ def cursor(surf, rect, axis, mouse, lines):
         text(surf, s, (box.x + 8, box.y + 4 + 16 * i), FG if i == 0 else DIM, 12)
 
 
-def nearest(sigs, axis, x, reach=14):
-    """The signal drawn closest to pixel x."""
-    best = min(sigs, key=lambda s: abs(axis.px(s["freq_mhz"]) - x), default=None)
-    if best is None:
-        return None
-    half = (axis.px(best["freq_mhz"] + best["width_mhz"] / 2) - axis.px(best["freq_mhz"]))
-    wide = [s for s in sigs if abs(axis.px(s["freq_mhz"]) - x) <=
-            abs(axis.px(s["freq_mhz"] + s["width_mhz"] / 2) - axis.px(s["freq_mhz"]))]
-    if abs(axis.px(best["freq_mhz"]) - x) <= max(reach, half):
+def pick(sigs, axis, x, reach=5):
+    """What a click at pixel x opens: the signal right under it, else exactly that frequency."""
+    f = axis.mhz(x)
+    best = min((s for s in sigs if s["width_mhz"] < 2), key=lambda s: abs(axis.px(s["freq_mhz"]) - x), default=None)
+    if best is not None and abs(axis.px(best["freq_mhz"]) - x) <= reach:
         return best
-    return wide[0] if wide else None
+    wide = next((s for s in sigs if s["width_mhz"] >= 2 and abs(s["freq_mhz"] - f) <= s["width_mhz"] / 2), None)
+    if wide:                                          # wider than the live view: the part that was clicked
+        return dict(wide, freq_mhz=round(f, 4), width_mhz=0.0)
+    return signals.spot(f)
 
 
 def wifi_levels(svc):
@@ -216,4 +216,4 @@ def bar_label(surf, x, y, col, s):
 
 
 __all__ = ["Axis", "GRID", "KINDS", "LABELS", "SENSOR_COL", "CHANNEL_MHZ", "bands", "bar_label", "cursor", "dim",
-           "fmt_mhz", "frame", "hump", "kind_col", "mouse_in", "nearest", "trace", "wifi_levels"]
+           "fmt_mhz", "frame", "hump", "kind_col", "mouse_in", "pick", "trace", "wifi_levels"]

@@ -81,8 +81,7 @@ class Viewer:
         near = [s for s in radio.signals() if abs(s["freq_mhz"] - mhz) < 0.006 and not s.get("decoded")]
         if near:
             return near[0]
-        s = signals.service_at(mhz)
-        return dict(freq_mhz=mhz, width_mhz=0.0, kind=s.kind, what=s.label, access=s.access, mode=s.mode, name="")
+        return dict(signals.spot(mhz), freq_mhz=mhz)
 
     def tune(self, radio, mhz, mode=None):
         s = self._describe(radio, mhz)

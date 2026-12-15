@@ -357,6 +357,34 @@ def test_zoomed_detail_separates_close_tones():
     assert radio.zoomed(iq, dsp.psd(iq), 150e6, RATE, None) is None
 
 
+def test_empty_parts_of_the_charts_can_be_opened(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    r, sent, at = st.rf.radio, [], [(0, 0)]
+    r.send, r.on = lambda **c: sent.append(c), True
+    monkeypatch.setattr(pygame.mouse, "get_pos", lambda: at[0])
+    try:
+        for tab in ("rf", "identify"):                     # nothing has been heard anywhere yet
+            st.idv.leave()
+            st.set_tab(tab)
+            st.draw(win, True)
+            at[0] = (110, 220)                             # near the left end: low band
+            st.draw(win, True)
+            st.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=at[0]))
+            assert sent[-1]["cmd"] == "listen" and 27.4e6 < sent[-1]["freq"] < 50e6 and sent[-1]["mode"] == "nfm", tab
+            assert st.idv.viewing and st.tab == "identify"
+            st.draw(win, True)
+    finally:
+        st.close()
+    from station import spectrum as sp
+    ax = sp.Axis(0, 1200, 24, 1766, log=True)
+    sigs = [dict(signals.spot(297.0), width_mhz=0.02), dict(signals.spot(740.0), width_mhz=30.0, name="tower")]
+    assert sp.pick(sigs, ax, ax.px(297.5))["freq_mhz"] == 297.0            # right on a signal
+    assert abs(sp.pick(sigs, ax, ax.px(305))["freq_mhz"] - 305) < 0.01     # beside it: exactly there
+    s = sp.pick(sigs, ax, ax.px(750))
+    assert abs(s["freq_mhz"] - 750) < 0.01 and s["name"] == "tower"
+    assert signals.spot(98.26)["freq_mhz"] == 98.3 and signals.spot(88.01)["freq_mhz"] == 88.1
+
+
 def test_every_page_draws_and_opens_signals(monkeypatch, tmp_path):
     sm, st, win, pygame = _station(monkeypatch, tmp_path)
     r, sent = st.rf.radio, []

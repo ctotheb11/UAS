@@ -19,7 +19,6 @@ import pygame
 from rfsurvey.identify import DeviceBook, download_oui, have_vendor_list
 from rfsurvey.remoteid import RemoteIdTracker
 from rfsurvey.scanner import ScannerCollector, ScannerError, ScannerNotFound, candidate_ports
-from rfsurvey.signals import service_at
 
 from . import spectrum as sp
 from .radio import RadioService
@@ -302,16 +301,14 @@ def draw_overview(surf, svc: RfService, buttons, offset, hits, labels: bool, sca
 
     mouse = sp.mouse_in(offset, scale)
     if left.collidepoint(mouse):
-        f = a1.mhz(mouse[0])
-        s = sp.nearest(sigs, a1, mouse[0])
-        sp.cursor(surf, left, a1, mouse, [f"{s['freq_mhz']:.3f} MHz  {s['name'] or s['what']}", "click for details"]
-                  if s else [f"{f:.1f} MHz", service_at(f).label])
+        s = sp.pick(sigs, a1, mouse[0])
+        sp.cursor(surf, left, a1, mouse, [f"{s['freq_mhz']:.3f} MHz  {s['name'] or s['what']}", "click to open it live"])
     elif right.collidepoint(mouse):
         f = a2.mhz(mouse[0])
         ch = max(1, min(13, round((f - 2407) / 5)))
         n = sum(1 for a in svc.book.networks() if a["channel"] == ch)
         sp.cursor(surf, right, a2, mouse, [f"{f:.0f} MHz  Wi-Fi channel {ch}", f"{n} access points  - click for details"])
-    hit(left, ("chart", lambda x: ("signal", s) if (s := sp.nearest(sigs, a1, x - ox)) else None))
+    hit(left, ("chart", lambda x: ("signal", sp.pick(sigs, a1, x - ox))))
     hit(right, ("chart", lambda x: ("page", ("wifi", None))))
 
     draw_tiles(surf, svc, sigs, ble, pygame.Rect(8, H - tiles_h - 8, W - 16, tiles_h), hit)
