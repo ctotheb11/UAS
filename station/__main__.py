@@ -418,6 +418,11 @@ class Station:
             self.click((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
         elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1:
             self.idv.release((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
+        elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3:
+            if self.tab == "identify" and not self.show_alerts:
+                self.idv.grab((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
+        elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 3:
+            self.idv.drop()
         elif ev.type == pygame.MOUSEWHEEL:
             if self.tab == "identify" and not self.show_alerts:
                 m = pygame.mouse.get_pos()

@@ -10,7 +10,7 @@ import pygame
 
 from rfsurvey import signals
 from rfsurvey.dsp import Demod
-from rfsurvey.radio import REC_DIR
+from rfsurvey.radio import REC_DIR, USABLE
 
 from . import spectrum as sp
 from .ism import describe
@@ -40,6 +40,8 @@ def _lut():
 
 
 LUT = _lut()
+MIN_SPAN = 0.01                  # MHz: the closest zoom
+BAND = (24.0, 1766.0)            # what the dongle can tune
 DRAG_PX = 5                      # less than this is a click
 
 
@@ -58,13 +60,18 @@ class Viewer:
     def __init__(self):
         self.sig: dict = {}
         self.rec: dict | None = None
-        self.drag = None                    # (x where the mouse went down, axis, levels)
+        self.drag = None                    # left button: (x where it went down, axis, levels)
+        self.pan = None                     # right button: (x where it went down, view then)
+        self.view = None                    # (lo, hi) MHz on the chart; None = everything received
+        self._fresh()
 
     def open(self, radio, sig):
+        self._fresh()
         self.sig, self.rec = dict(sig), None
         radio.listen(sig)
 
     def open_recording(self, radio, rec):
+        self._fresh()
         self.rec = rec
         self.sig = self._describe(radio, rec["freq_mhz"])
         radio.play(rec["path"])
@@ -84,6 +91,9 @@ class Viewer:
             s = self._describe(radio, mhz)
         self.sig = s
         radio.send(cmd="tune", freq=mhz * 1e6, mode=mode)
+        if self.view and not self.view[0] < mhz < self.view[1] and radio.live.get("center"):      # picked from a list
+            half = (self.view[1] - self.view[0]) / 2
+            self._place(mhz - half, mhz + half, self._capture(radio.live))
 
     def select(self, radio, lo, hi, mode=None):
         """Listen to exactly the band dragged out on the chart."""
@@ -133,7 +143,8 @@ class Viewer:
         data_h = 150 if sig["mode"] in ("ism", "adsb") else 0
         bar_h = 46 if play else 0
         inner = panel(surf, (8, 44, lw, H - 52 - data_h - bar_h), "Recorded spectrum" if play else "Live spectrum",
-                      "wider than one capture: this is its lower edge" if wide else "click a signal, or drag across it to set the band")
+                      ("its lower edge: right-drag to see the rest" if wide else
+                       "drag: set the band   right-drag: move   scroll: zoom"))
         self._spectrum(surf, radio, live, inner, offset, hits, scale, live.get("freq", mhz * 1e6) / 1e6, col)
         y = H - data_h - bar_h
         if play:
@@ -153,17 +164,15 @@ class Viewer:
                 "The RTL-SDR is switched off: turn it on in RF SPECTRUM to see this live."
             text(surf, msg, plot.center, DIM, 14, center=True, maxw=plot.w)
             return
-        spec = live["spec"]
-        n = len(spec)
-        cut = n // 25                                      # the very edges roll off
-        half = live["rate"] / 2e6 * (1 - 2 * cut / n)
-        c = live["center"] / 1e6
-        ax = sp.Axis(plot.x, plot.w, c - half, c + half)
-        part = spec[cut:n - cut]
-        floor = float(np.percentile(part, 20))
+        self._follow(radio, live, offset, scale)
+        lo, hi = self.view or self._capture(live)
+        ax = self.axis = sp.Axis(plot.x, plot.w, lo, hi)
+        n = len(live["spec"])
+        floor = float(np.percentile(live["spec"][n // 25:n - n // 25], 20))
+        freqs = lo + (np.arange(plot.w) + 0.5) / plot.w * (hi - lo)
+        part = self._row(live["full"], live["fine"], freqs, floor)
         sp.frame(surf, plot, ax, 50)
-        ys = np.interp(np.linspace(0, len(part) - 1, plot.w), np.arange(len(part)), part) - floor
-        yy = plot.bottom - 1 - np.clip(ys, 0, 50) / 50 * (plot.h - 1)
+        yy = plot.bottom - 1 - np.clip(part - floor, 0, 50) / 50 * (plot.h - 1)
         pts = [(plot.x + i, int(v)) for i, v in enumerate(yy)]
         pygame.draw.polygon(surf, sp.dim(col, 0.3), pts + [(plot.right - 1, plot.bottom - 1), (plot.x, plot.bottom - 1)])
         pygame.draw.lines(surf, col, False, pts)
@@ -175,12 +184,13 @@ class Viewer:
             except RuntimeError:                           # a new row arrived while copying
                 continue
         if rows and fall.h > 20:
-            img = np.stack(rows[::-1])[:, cut:n - cut]
+            img = np.stack([self._row(*r, freqs, floor - 3) for r in rows[::-1]])
             idx = np.clip((img - floor + 3) / 40 * 255, 0, 255).astype(np.uint8)
             s = pygame.surfarray.make_surface(LUT[idx].swapaxes(0, 1))
             surf.blit(pygame.transform.scale(s, (fall.w, max(1, fall.h * len(rows) // radio.wf.maxlen))), fall)
             text(surf, "now", (fall.right - 4, fall.y + 2), FG, 11, right=True)
             text(surf, f"{radio.wf.maxlen // 10} s ago", (fall.right - 4, fall.bottom - 14), DIM, 11, right=True)
+        surf.set_clip(pygame.Rect(plot.x, plot.y, plot.w, max(plot.h, fall.bottom - plot.y)))
         width = live.get("width", 0) / 1e6 if live.get("mode") in ("wfm", "nfm", "am") else 0
         x0, x1 = ax.px(mhz - width / 2), ax.px(mhz + width / 2)
         for r in (plot, fall):                             # where it's tuned
@@ -188,9 +198,13 @@ class Viewer:
                 mark = pygame.Surface((max(3, int(x1 - x0)), r.h), pygame.SRCALPHA)
                 mark.fill((255, 255, 255, 38))
                 surf.blit(mark, (int(x0), r.y))
+        surf.set_clip(None)
         m = sp.mouse_in(offset, scale)
-        area = pygame.Rect(plot.x, plot.y, plot.w, fall.bottom - plot.y)
-        if self.drag is not None and abs(m[0] - self.drag[0]) >= DRAG_PX:
+        area = self.area = pygame.Rect(plot.x, plot.y, plot.w, fall.bottom - plot.y)
+        if self.pan is not None:
+            sp.cursor(surf, area, ax, (max(area.x, min(area.right - 1, m[0])), max(area.y, min(area.bottom - 1, m[1]))),
+                      [f"{lo:.3f} - {hi:.3f} MHz", self._stuck(radio, live) or "keep dragging to go further"])
+        elif self.drag is not None and abs(m[0] - self.drag[0]) >= DRAG_PX:
             xa, xb = sorted((self.drag[0], max(area.x, min(area.right, m[0]))))
             fa, fb = self.drag[1].mhz(xa), self.drag[1].mhz(xb)
             box = pygame.Surface((max(1, xb - xa), area.h), pygame.SRCALPHA)
@@ -205,6 +219,82 @@ class Viewer:
             sp.cursor(surf, area, ax, m, [f"{f:.4f} MHz", signals.service_at(f).label])
         if live.get("rate") == 2_400_000:
             hits.append((area.move(offset), lambda pos: setattr(self, "drag", (pos[0] - offset[0], ax, part))))
+        self.wheels = [(area.move(offset), lambda n, pos: self._zoom(live, n, pos[0] - offset[0]))]
+        if self.view is not None:
+            w = font(13, True).size("Reset view")[0] + 22
+            button(surf, hits, offset, plot.right - w - 6, plot.y + 6, "Reset view", self._reset)
+
+    # -- moving along the band and zooming --------------------------------------
+    @staticmethod
+    def _capture(live):
+        """What the radio is receiving right now, MHz."""
+        c, half = live["center"] / 1e6, live["rate"] / 1e6 * USABLE
+        return c - half, c + half
+
+    @staticmethod
+    def _row(full, fine, freqs, blank):
+        """One moment's levels at the given frequencies: the fine version when it reaches across them."""
+        step = freqs[1] - freqs[0]
+        lo, hi, db = fine if fine and fine[0] <= freqs[0] + step and fine[1] >= freqs[-1] - step else full
+        cells = lo + (np.arange(len(db)) + 0.5) / len(db) * (hi - lo)
+        edge = 0 if fine and db is fine[2] else (0.5 - USABLE) * (hi - lo)
+        out = np.interp(freqs, cells, db)
+        out[(freqs < lo + edge - step) | (freqs > hi - edge + step)] = blank
+        return out
+
+    def _stuck(self, radio, live) -> str:
+        """Why the chart can't leave the frequencies it has, or ''."""
+        if (radio.job or {}).get("cmd") == "play":
+            return "a recording only holds these frequencies"
+        if live.get("rec") is not None:
+            return "stop the recording to go further"
+        if live.get("rate") != 2_400_000:
+            return "the decoder stays on this band"
+        return ""
+
+    def _place(self, lo, hi, limits):
+        """Set the view, slid back inside the limits if it pokes out."""
+        shift = max(0.0, limits[0] - lo) or min(0.0, limits[1] - hi)
+        self.view = (lo + shift, hi + shift)
+
+    def _zoom(self, live, steps, x):
+        if self.drag is not None or self.pan is not None or self.axis is None:
+            return
+        cap = self._capture(live)
+        lo, hi = self.view or cap
+        span = min(cap[1] - cap[0], max(MIN_SPAN, (hi - lo) * 0.8 ** steps))
+        f = self.axis.mhz(x)
+        lo = f - (f - lo) / (hi - lo) * span
+        inside = self.view is None or (self.view[0] >= cap[0] - 1e-3 and self.view[1] <= cap[1] + 1e-3)
+        self._place(lo, lo + span, cap if inside else BAND)
+        if inside and span >= (cap[1] - cap[0]) * 0.999 and not live.get("away"):
+            self.view = None
+
+    def grab(self, pos):
+        """Right button down on the chart."""
+        if self.area.collidepoint(pos) and self.axis is not None and self.drag is None:
+            self.pan = (pos[0], self.axis.lo, self.axis.hi)
+
+    def drop(self):
+        self.pan, self._sent_t = None, 0.0
+
+    def _reset(self):
+        self.view = None
+
+    def _follow(self, radio, live, offset, scale):
+        """Move the view with the mouse, and tell the radio where to listen (a few times a second)."""
+        if self.pan is not None and self.axis is not None:
+            x0, lo, hi = self.pan
+            shift = (x0 - sp.mouse_in(offset, scale)[0]) / self.axis.w * (hi - lo)
+            self._place(lo + shift, hi + shift, self._capture(live) if self._stuck(radio, live) else BAND)
+        if self.view != self._sent and time.monotonic() - self._sent_t > 0.2:
+            v = self.view
+            radio.send(cmd="view", lo=v[0] * 1e6 if v else None, hi=v[1] * 1e6 if v else None)
+            self._sent, self._sent_t = v, time.monotonic()
+
+    def _fresh(self):
+        self.drag = self.pan = self.view = self._sent = self.axis = None
+        self._sent_t, self.wheels, self.area = 0.0, [], pygame.Rect(0, 0, 0, 0)
 
     @staticmethod
     def _snap(ax, part, x):
@@ -215,7 +305,7 @@ class Viewer:
         if part[k] < np.percentile(part, 20) + 6:
             k = i
         mhz = ax.lo + (k + 0.5) / len(part) * (ax.hi - ax.lo)
-        return mhz if 88 <= mhz < 108 else signals._raster(mhz)
+        return mhz if 88 <= mhz < 108 or ax.hi - ax.lo < 0.1 else signals._raster(mhz)
 
     def _timeline(self, surf, radio, live, job, r, offset, hits):
         total, pos = job.get("seconds") or self.rec["seconds"], live.get("pos") or 0
@@ -306,7 +396,14 @@ class Viewer:
             text(surf, ln, (x + 8, y + 26 + 15 * i), FG, 12)
         y = box.bottom + 12
 
-        if live.get("rate", 2_400_000) == 2_400_000:
+        if live.get("away"):
+            for ln in wrap("You've moved away from this signal, so its sound is paused. Click a signal to listen to it, or "
+                           "Reset view to go back.", w, 12):
+                text(surf, ln, (x, y), AMBER, 12)
+                y += 15
+            y += 8
+            mhz, rds = live["center"] / 1e6, {}           # recording saves what's on the chart now
+        elif live.get("rate", 2_400_000) == 2_400_000:
             if signals.audio_mode(mhz) or live.get("mode") in ("wfm", "nfm", "am"):
                 y = self._sound(surf, radio, live, r, offset, hits, mhz, x, y, w)
             elif signals.may_listen(mhz):
@@ -390,7 +487,8 @@ class Viewer:
             text(surf, "Recording is off for this band: it's private.", (x, y), DIM, 12, maxw=w)
             return y + 18
         else:
-            lab = rds.get("name") or self.sig.get("name") or self.sig["what"]
+            lab = signals.service_at(mhz).label if live.get("away") else \
+                rds.get("name") or self.sig.get("name") or self.sig["what"]
             button(surf, hits, offset, x, y, "Start recording", lambda: radio.send(cmd="record", label=lab),
                    col=(120, 42, 48))
             y += 34

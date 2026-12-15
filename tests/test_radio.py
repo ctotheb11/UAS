@@ -292,6 +292,71 @@ def test_drag_selects_a_band_and_dialogs_take_the_keys(monkeypatch, tmp_path):
         st.close()
 
 
+def test_right_drag_moves_and_wheel_zooms(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    r, sent, at = st.rf.radio, [], [(0, 0)]
+    r.send, r.on = lambda **c: sent.append(c), True
+    monkeypatch.setattr(pygame.mouse, "get_pos", lambda: at[0])
+    v = st.idv.viewer
+
+    def live(center=149.75e6, rate=RATE, **kw):
+        r.feed(dict(dict(e="live", freq=149.5e6, db=base64.b64encode(bytes(1024)).decode(), rate=rate, center=center,
+                         mode="nfm", snr=20, open=True, loud=0.1, sound="ok", rec=None, width=12500, custom=False), **kw))
+
+    def button(kind, n, x):
+        at[0] = (x, 250)
+        st.handle(pygame.event.Event(kind, button=n, pos=at[0]))
+    try:
+        st.click_target(("signal", dict(freq_mhz=149.5, width_mhz=0.02, kind="mil", what="x", access="mixed", mode="nfm",
+                                        name="", above_floor_db=20)))
+        live()
+        st.draw(win, True)
+        before, x = v.axis.mhz(400), 400
+        button(pygame.MOUSEBUTTONDOWN, 3, x)
+        at[0] = (100, 250)                                       # pull left: higher frequencies come in
+        st.draw(win, True)
+        assert abs(v.axis.mhz(100) - before) < 0.01              # what was grabbed stays under the pointer
+        button(pygame.MOUSEBUTTONUP, 3, 100)
+        st.draw(win, True)
+        views = [c for c in sent if c["cmd"] == "view"]
+        assert views and views[-1]["hi"] > 151e6 and v.pan is None
+
+        live(center=sum(v.view) / 2 * 1e6, away=True, mode=None)
+        st.draw(win, True)
+        f = v.axis.mhz(500)
+        at[0] = (500, 250)
+        st.handle(pygame.event.Event(pygame.MOUSEWHEEL, y=3))
+        st.draw(win, True)
+        assert abs(v.axis.mhz(500) - f) < 0.005 and v.view[1] - v.view[0] < 1.3
+        for _ in range(40):
+            st.handle(pygame.event.Event(pygame.MOUSEWHEEL, y=3))
+            st.draw(win, True)
+        assert abs(v.view[1] - v.view[0] - 0.01) < 1e-6
+        v._reset()
+        live(rec=5.0)                                            # recording: can't leave the capture
+        st.draw(win, True)
+        cap = v._capture(r.live)
+        button(pygame.MOUSEBUTTONDOWN, 3, 600)
+        at[0] = (20, 250)
+        st.draw(win, True)
+        assert abs(v.view[1] - cap[1]) < 1e-6
+    finally:
+        st.close()
+
+
+def test_zoomed_detail_separates_close_tones():
+    from rfsurvey import radio
+    t = np.arange(BLOCK) / RATE
+    iq = (0.2 * np.exp(2j * np.pi * 100_000 * t) + 0.2 * np.exp(2j * np.pi * 101_500 * t)).astype(np.complex64)
+    iq += np.random.default_rng(0).normal(0, 0.01, BLOCK).astype(np.float32)
+    z = radio.zoomed(iq, dsp.psd(iq), 150e6, RATE, (150.09e6, 150.11e6))
+    db = radio.unpack(z["db"])
+    f = z["lo"] + (np.arange(len(db)) + 0.5) / len(db) * (z["hi"] - z["lo"])
+    a, mid, b = (db[np.argmin(abs(f - x))] for x in (150.1, 150.10075, 150.1015))
+    assert min(a, b) > mid + 15
+    assert radio.zoomed(iq, dsp.psd(iq), 150e6, RATE, None) is None
+
+
 def test_every_page_draws_and_opens_signals(monkeypatch, tmp_path):
     sm, st, win, pygame = _station(monkeypatch, tmp_path)
     r, sent = st.rf.radio, []

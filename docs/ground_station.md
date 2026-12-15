@@ -159,6 +159,11 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 Narrow FM 12.5 kHz, AM 9 kHz). To set your own, press on one side of a signal, drag across it and
 release: anything from 2 to 230 kHz. It can't include cell phone or pager frequencies.
 
+**Moving and zooming.** Hold the right button and drag to slide the live chart along the frequencies; the dongle
+retunes as you go. The mouse wheel zooms around the pointer, from 2.2 MHz down to 10 kHz. If the signal
+you're listening to leaves the chart, its sound pauses until you come back (*Reset view*) or click another.
+Recordings, recording in progress and the 433/915 MHz and aircraft pages zoom, but stay on their frequencies.
+
 ### Recordings
 
 **RENAME** and **DELETE** are on each row; deleted recordings go to the Recycle Bin.

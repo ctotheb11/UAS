@@ -94,7 +94,7 @@ class RadioService:
             return self.problem
         if self.job:
             return ("playing a recording" if self.job["cmd"] == "play" else
-                    f"live on {self.live.get('freq', self.job.get('freq', 0)) / 1e6:.3f} MHz")
+                    f"live on {self.live.get('center' if self.live.get('away') else 'freq', self.job.get('freq', 0)) / 1e6:.3f} MHz")
         return DOING.get(self.doing, "starting...") if self.receiving else "starting..."
 
     # -- process ----------------------------------------------------------------
@@ -194,8 +194,12 @@ class RadioService:
                 self.live = dict(self.live, ended=True, pos=e["pos"])
                 return
             db = unpack(e.pop("db"))
-            self.live = dict(e, spec=db, ended=False)
-            self.wf.append(db)
+            c, half = e["center"] / 1e6, e["rate"] / 2e6
+            z = e.get("zoom")
+            full = (c - half, c + half, db)
+            fine = (z["lo"], z["hi"], unpack(z["db"])) if z else None
+            self.live = dict(e, spec=db, ended=False, full=full, fine=fine)     # in one go: it's drawn from another thread
+            self.wf.append((full, fine))
         elif k == "doing":
             self.doing = e["what"]
             self.last_t, self.problem = time.monotonic(), ""

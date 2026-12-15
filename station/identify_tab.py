@@ -81,6 +81,7 @@ class IdentifyView:
         self.sort = "freq_mhz"
         self.scroll: dict[str, int] = {}
         self.scale = 1.0
+        self.origin = (0, 0)              # where the page starts in the window
         self.sel = None                   # (kind, key) of the Wi-Fi / Bluetooth row whose details are open
         self.channel = None               # only this Wi-Fi channel
         self.mine_btn = Button("Mark as mine", "mine")
@@ -116,8 +117,16 @@ class IdentifyView:
     def release(self, pos):
         """Mouse button up: finishes a drag on the live chart."""
         if self.viewing and self.svc is not None:
-            self.viewer.release(self.svc.radio, pos[0])
+            self.viewer.release(self.svc.radio, pos[0] - self.origin[0])
         self.viewer.drag = None
+
+    def grab(self, pos):
+        """Right button down: take hold of the live chart."""
+        if self.viewing:
+            self.viewer.grab((pos[0] - self.origin[0], pos[1] - self.origin[1]))
+
+    def drop(self):
+        self.viewer.drop()
 
     @property
     def typing(self) -> bool:
@@ -179,7 +188,7 @@ class IdentifyView:
         if self.viewing and self.svc is not None:
             self.svc.radio.back()
         self.viewing = False
-        self.viewer.drag = None
+        self.viewer.drag = self.viewer.pan = None
         if self.dialog:
             self._dialog(None)
 
@@ -216,7 +225,9 @@ class IdentifyView:
         if self.viewing and svc.radio.job is None:       # switched off meanwhile
             self.viewing = False
         if self.viewing:
+            self.viewer.wheels = []
             self.viewer.draw(surf, svc, offset, self.hits, scale, self.leave)
+            self.wheels, self.origin = self.viewer.wheels, offset
             return
         W, H = surf.get_size()
         lights = {s["id"]: s for s in svc.sensors()}

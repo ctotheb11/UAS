@@ -37,6 +37,7 @@ OFFSET = 250_000                   # tune beside the signal, away from the recei
 ISM_RATE = 1_000_000
 ADSB_RATE = 2_000_000
 CELLS = 1024
+USABLE = 0.46                      # of the sample rate, each side of the centre; beyond that it rolls off
 REC_DIR = Path.home() / "RF Recordings"     # outside OneDrive: a minute is ~290 MB
 SPARE = 5e9                        # recording stops by itself when the disk gets this full
 _out_lock = threading.Lock()
@@ -55,6 +56,29 @@ def pack(db: np.ndarray) -> str:
 
 def unpack(text: str) -> np.ndarray:
     return np.frombuffer(base64.b64decode(text), np.uint8).astype(np.float32) / 2 - 130
+
+
+def zoomed(iq, db, center: float, rate: float, view) -> dict | None:
+    """Finer detail for the part of the capture being looked at, on the same dB scale as `db`."""
+    if view is None:
+        return None
+    lo, hi = max(view[0], center - rate / 2), min(view[1], center + rate / 2)
+    if hi - lo < 1e3 or hi - lo > rate * 0.45:
+        return None
+    n = CELLS
+    while n * (hi - lo) / rate < 900 and n < 32768:
+        n *= 2
+
+    def cut(x):
+        a = int((lo - center + rate / 2) / rate * len(x))
+        b = min(len(x), int(np.ceil((hi - center + rate / 2) / rate * len(x))))
+        return a, max(a + 1, b)
+    fine = dsp.psd(iq, n)
+    a, b = cut(fine)
+    i, j = cut(db)
+    part = fine[a:b] + 10 * np.log10(np.mean(10 ** (db[i:j] / 10)) / np.mean(10 ** (fine[a:b] / 10)))
+    edge = lambda k: (center - rate / 2 + k * rate / n) / 1e6
+    return dict(lo=edge(a), hi=edge(b), db=pack(part))
 
 
 def find_rtl_433() -> str | None:
@@ -101,8 +125,12 @@ class Live:
         self.q: queue.Queue = queue.Queue(maxsize=40)
         self.part = b""
         self.lost = 0
+        self.skip = 0
 
         def got(buf, count, _ctx):
+            if self.skip:                            # still from before a retune
+                self.skip -= 1
+                return
             try:
                 self.q.put_nowait(ctypes.string_at(buf, count))
             except queue.Full:
@@ -115,6 +143,12 @@ class Live:
     def retune(self, center: float) -> None:
         self.d.lib.rtlsdr_set_center_freq(self.d.dev, int(center))
         self.center = center
+        self.skip, self.part = 2, b""
+        while not self.q.empty():
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
 
     def read(self) -> np.ndarray:
         need = 2 * self.block
@@ -543,7 +577,8 @@ class Engine:
             rate = {"ism": ISM_RATE, "adsb": ADSB_RATE}.get(mode, RATE)
             self.d.gain(49 if mode == "adsb" else self.gain_db)
             src = Live(self.d, freq + (OFFSET if mode in ("wfm", "nfm", "am") else 0), rate)
-        st = dict(freq=freq, mode=mode, dem=None, rds=None, rec=None, mute=False, paused=False, open=False, hold=0)
+        st = dict(freq=freq, mode=mode, dem=None, rds=None, rec=None, mute=False, paused=False, open=False, hold=0,
+                  view=None)
         sensors = Sensors(freq / 1e6, src.rate) if mode == "ism" else None
         self.speaker.clear()
 
@@ -569,7 +604,7 @@ class Engine:
                 f = float(cmd["freq"])
                 if src.rate != RATE:
                     return
-                if abs(f - src.center) > RATE * 0.45:
+                if abs(f - src.center) > RATE * USABLE:
                     if play:
                         return
                     if st["rec"]:
@@ -577,6 +612,17 @@ class Engine:
                         return
                     src.retune(f + OFFSET)
                 tune(f, cmd.get("mode"), cmd.get("width"))
+            elif k == "view":                       # what the chart shows: follow it along the band
+                lo, hi = cmd.get("lo"), cmd.get("hi")
+                st["view"] = (lo, hi) if lo else None
+                if play or st["rec"] or src.rate != RATE:
+                    return
+                reach = RATE * USABLE
+                if lo is None:
+                    if abs(st["freq"] - src.center) > reach:
+                        src.retune(st["freq"] + OFFSET)
+                elif lo < src.center - reach - 2e3 or hi > src.center + reach + 2e3:
+                    src.retune((lo + hi) / 2)
             elif k == "mute":
                 st["mute"] = bool(cmd["on"])
                 self.speaker.clear()
@@ -586,12 +632,14 @@ class Engine:
                 src.pos = int(max(0, min(src.blocks - 1, float(cmd["seconds"]) * 10)))
                 st["paused"] = False
             elif k == "record" and not play and st["rec"] is None:
-                if not signals.may_record(st["freq"] / 1e6):
+                away = abs(st["freq"] - src.center) > src.rate * USABLE
+                f, dem = (src.center, None) if away else (st["freq"], st["dem"])
+                if not signals.may_record(f / 1e6):
                     emit("note", text="Recording is off for this band: it's private by law and encrypted.")
                     return
                 try:
-                    st["rec"] = Recorder(src, st["freq"], st["mode"], cmd.get("label", ""),
-                                         st["dem"].width if st["dem"] is not None and st["dem"].custom else None)
+                    st["rec"] = Recorder(src, f, None if away else st["mode"], cmd.get("label", ""),
+                                         dem.width if dem is not None and dem.custom else None)
                 except (OSError, RuntimeError) as exc:
                     emit("note", text=f"can't record: {exc}")
             elif k == "stop_record" and st["rec"]:
@@ -616,13 +664,16 @@ class Engine:
                     continue
                 iq = dsp.to_iq(raw)
                 off = st["freq"] - src.center
-                db = dsp.psd(iq if off else iq - iq.mean(), CELLS)     # without the receiver's own centre spike
-                width = st["dem"].width if st["dem"] is not None else 50e3
+                flat = iq - iq.mean()               # without the receiver's own centre spike
+                db = dsp.psd(flat, CELLS)
+                away = abs(off) > src.rate * USABLE     # moved off the signal: its sound waits until it's back
+                dem = None if away else st["dem"]
+                width = dem.width if dem is not None else 50e3
                 snr = dsp.channel_snr(db, src.rate, off, width)
                 audio = None
-                if st["dem"] is not None:
-                    st["dem"].stereo = self.stereo
-                    audio = st["dem"](iq, off)
+                if dem is not None:
+                    dem.stereo = self.stereo
+                    audio = dem(iq, off)
                     if audio.ndim == 1:
                         audio = np.stack([audio, audio], 1)
                     if st["mode"] != "wfm" and not st["dem"].custom:         # two-way channels are silent between calls: mute the hiss
@@ -644,10 +695,11 @@ class Engine:
                     st["rec"].close()
                     st["rec"] = None
                     emit("note", text="Recording stopped and saved: the disk is nearly full.")
-                emit("live", center=src.center, rate=src.rate, freq=st["freq"], mode=st["mode"], snr=round(snr, 1),
+                emit("live", center=src.center, rate=src.rate, freq=st["freq"], mode=None if away else st["mode"], snr=round(snr, 1),
+                     away=away, zoom=zoomed(flat, db, src.center, src.rate, st["view"]),
                      open=st["open"], db=pack(db), loud=round(float(np.sqrt(np.mean(audio ** 2))), 3) if audio is not None else 0,
-                     width=width, custom=st["dem"] is not None and st["dem"].custom,
-                     stereo=st["dem"] is not None and st["dem"].blend > 0.3,
+                     width=width, custom=dem is not None and dem.custom,
+                     stereo=dem is not None and dem.blend > 0.3,
                      sound="ok" if self.speaker.ready else "none", lost=getattr(src, "lost", 0),
                      rec=st["rec"].done / 10 if st["rec"] else None, pos=src.pos / 10 if play else None)
         finally:
