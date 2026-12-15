@@ -397,3 +397,44 @@ def test_video_signal_alert_has_view_action():
     assert [x.level for x in a.log] == ["video"] and a.log[0].action == ("video", "analog58")
     a.check([], [], [], None, History(), set(), peaks=peaks)
     assert len(a.log) == 1
+
+
+def test_python_sweep_finds_a_tone(tmp_path):
+    import io
+    import numpy as np
+    from rfsurvey import pysweep, sdr
+
+    class FakeDongle:                       # noise everywhere, plus one carrier at 101.1 MHz
+        def measure(self, center, bin_hz):
+            n = pysweep.READ // 2
+            rng = np.random.default_rng(1)
+            iq = 0.02 * (rng.standard_normal(n) + 1j * rng.standard_normal(n))
+            off = 101.1e6 - center
+            if abs(off) < pysweep.RATE / 2:
+                iq = iq + 0.5 * np.exp(2j * np.pi * off * np.arange(n) / pysweep.RATE)
+            raw = np.empty(2 * n)
+            raw[0::2], raw[1::2] = iq.real, iq.imag
+            return pysweep.bin_levels(np.clip(raw * 127.5 + 127.5, 0, 255).astype(np.uint8), bin_hz)
+
+    out = io.StringIO()
+    assert pysweep.sweep(FakeDongle(), 96e6, 106e6, 250e3, out) == 5
+    c = sdr.SdrCollector(f_lo_hz=96e6, f_hi_hz=106e6)
+    for line in out.getvalue().splitlines():
+        c.feed_line(line)
+    snap = c.snapshot()
+    assert snap["sweeps"] == 1 and len(snap["peaks"]) == 1
+    assert abs(snap["peaks"][0]["freq_mhz"] - 101.1) <= 0.125
+
+
+def test_raised_noise_is_not_one_giant_signal():
+    from rfsurvey import sdr
+    c = sdr.SdrCollector(f_lo_hz=24e6, f_hi_hz=324e6)
+    for i in range(c.n):
+        f = 24 + (i + 0.5) * 0.25
+        # noise raised 20 dB over 80 MHz, rising and falling over ~28 MHz (as measured on site)
+        v = -58.0 + 20.0 * max(0.0, min(1.0, (f - 121) / 28, (229 - f) / 28))
+        c.sum[i], c.cnt[i], c.max[i] = v, 1, v
+    k = int((162.4 - 24) / 0.25)
+    c.sum[k] = c.max[k] = -18.0                           # a real signal inside it
+    peaks = [p for p in c.snapshot()["peaks"]]
+    assert len(peaks) == 1 and peaks[0]["width_mhz"] == 0.25 and 20 <= peaks[0]["above_floor_db"] <= 25

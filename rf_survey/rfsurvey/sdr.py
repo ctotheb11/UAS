@@ -11,9 +11,12 @@ Where rtl_power is looked for, in order:
   1. the RFSURVEY_RTL_POWER environment variable (a path; a .py file runs with Python)
   2. tools/ inside this project (unzip the RTL-SDR Blog Windows release there)
   3. the system PATH
+  4. otherwise pysweep.py, our own sweep on the librtlsdr in tools/rtl_433 (Smart App
+     Control blocks the unsigned rtl_power.exe, but accepts that library)
 """
 from __future__ import annotations
 
+import importlib.util
 import math
 import os
 import shutil
@@ -95,7 +98,24 @@ def find_rtl_power() -> Optional[list[str]]:
         if found:
             return [str(found[0])]
     path = shutil.which("rtl_power")
-    return [path] if path else None
+    if path:
+        return [path]
+    if tools.is_dir() and any(tools.rglob("librtlsdr.dll")) and importlib.util.find_spec("numpy"):
+        return [sys.executable, str(Path(__file__).with_name("pysweep.py"))]
+    return None
+
+
+def local_floor(avg: list, floor: float, bin_hz: float, half_hz: float = 25e6) -> list[float]:
+    """Noise level around each bin: the 20th percentile within +/-25 MHz, never below the overall floor.
+
+    Electronics nearby can raise the noise over tens of MHz. Against one overall floor that whole
+    stretch would look like a single huge signal and hide the real ones inside it."""
+    half, step = max(1, int(half_hz // bin_hz)), 20
+    out: list[float] = []
+    for i in range(0, len(avg), step):
+        near = sorted(v for v in avg[max(0, i - half):i + half + 1:4] if v is not None)
+        out += [max(floor, near[len(near) // 5]) if near else floor] * step
+    return out[:len(avg)]
 
 
 class SdrCollector:
@@ -209,10 +229,11 @@ class SdrCollector:
             return  # we have data; an early exit afterwards (e.g. unplugged) keeps what we got
         text = " ".join(err_lines).lower()
         if "no supported devices" in text:
-            raise SdrNotFound("RTL-SDR not plugged in.")
+            raise SdrNotFound("RTL-SDR not found: it's not plugged in, or it still needs the WinUSB driver "
+                              "(run Zadig, see README).")
         if "usb_open error" in text or "usb_claim_interface" in text:
-            raise SdrError("The RTL-SDR was found but Windows wouldn't let rtl_power open it. "
-                           "Run Zadig and install the WinUSB driver for it (see README).")
+            raise SdrError("The RTL-SDR was found but Windows wouldn't let us open it. If another program is using it, close that. Otherwise "
+                           "run Zadig and install the WinUSB driver for it (see README).")
         if stop.is_set() or (deadline is not None and time.monotonic() >= deadline):
             return  # stopped before the first sweep finished
         tail = " | ".join(err_lines[-3:]) or f"exit code {proc.returncode}"
@@ -237,12 +258,13 @@ class SdrCollector:
             return {**base, "floor_db": None, "peaks": [], "spectrum": None}
         floor = statistics.median(seen)
 
-        # Peaks: contiguous runs of bins whose max-hold is well above the floor.
+        # Peaks: contiguous runs of bins whose max-hold is well above the noise around them.
+        local = local_floor(avg, floor, self.bin_hz)
         peaks, run = [], []
         merge_gap = max(1, int(1e6 // self.bin_hz))  # bins within 1 MHz belong to one signal
         last_hit = -10**9
         for i, v in enumerate(mx):
-            if v is not None and v >= floor + peak_margin_db:
+            if v is not None and v >= local[i] + peak_margin_db:
                 if run and i - last_hit > merge_gap:
                     peaks.append(run)
                     run = []
@@ -259,7 +281,7 @@ class SdrCollector:
                 "width_mhz": round(len(group) * self.bin_hz / 1e6, 2),
                 "max_db": round(mx[i], 1),
                 "avg_db": round(avg[i], 1),
-                "above_floor_db": round(mx[i] - floor, 1),
+                "above_floor_db": round(mx[i] - local[i], 1),
                 "band": band_for(f),
             })
         out.sort(key=lambda p: -p["above_floor_db"])

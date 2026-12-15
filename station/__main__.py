@@ -481,7 +481,7 @@ class Station:
             nets, talk, ble = current_lists(self.rf, self.state.mine_set())
             snap = self.rf.snapshot()
             self.history.sample(snap, heard_now(nets, talk, ble))
-            sdr = self.rf.sdr.snapshot() if self.rf.sdr is not None else None
+            sdr = self.rf.sdr_snapshot()
             self.alerts.check(self.rf.tracker.drones(), nets, ble, snap, self.history, self.state.mine_set(),
                               peaks=(sdr or {}).get("peaks") or [])
         self.state["grid"] = self.grid
@@ -531,8 +531,8 @@ class Station:
                         GREEN if rf.scanner_live else AMBER))
             if rf.ism.running:
                 out.append(("rtl", f"RTL-SDR: 433/915 decoder ({rf.ism.messages})", GREEN))
-            elif rf.sdr is not None:
-                live = rf.sdr.last_data_t is not None and time.monotonic() - rf.sdr.last_data_t < 30
+            elif (sdr := rf.sdr) is not None:       # the sweep's thread may clear rf.sdr any time
+                live = sdr.last_data_t is not None and time.monotonic() - sdr.last_data_t < 30
                 out.append(("rtl", "RTL-SDR sweep" if live else "RTL-SDR starting", GREEN if live else AMBER))
             else:
                 bad = "stopped" in rf.ism.status or ("RTL-SDR:" in rf.sdr_status and "off" not in rf.sdr_status)

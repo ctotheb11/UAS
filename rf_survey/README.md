@@ -36,10 +36,10 @@ Mini PC ──USB─────────────────────
 ### RTL-SDR setup (once)
 
 1. Plug in the dongle.
-2. Run **Zadig** (zadig.akeo.ie): Options > List All Devices, pick **"Bulk-In, Interface (Interface 0)"**,
-   choose **WinUSB**, click **Replace Driver**.
-3. Download the Windows release from github.com/rtlsdrblog/rtl-sdr-blog (Releases page) and unzip it
-   into a folder called `tools` inside `rf-survey`. The tool finds `rtl_power.exe` there by itself.
+2. Run **Zadig** (zadig.akeo.ie): Options > List All Devices, pick the dongle (**"NESDR SMArt v5"** or
+   **"Bulk-In, Interface (Interface 0)"**; USB ID **0BDA 2838**), choose **WinUSB**, click
+   **Install Driver** (or **Replace Driver**).
+3. Unzip the rtl_433 Windows release into `tools/rtl_433` (see "Software to install" below).
 4. Run `python -m rfsurvey check`: it should say "RTL-SDR software: OK".
 
 If readings look odd right next to a very strong transmitter, the dongle itself may be
@@ -90,9 +90,10 @@ Options if needed: `--scanner-port COM5` to pick the port, `--no-scanner` / `--n
 ### For the RTL-SDR (phase 2)
 
 5. **Zadig** (zadig.akeo.ie): switches the dongle to the WinUSB driver so SDR software can use it.
-6. **RTL-SDR Blog driver release** (github.com/rtlsdrblog/rtl-sdr-blog, Releases page): includes
-   `rtl_test` and `rtl_power`, which this tool will use for sweeps. The V4 needs this
-   version; the older generic osmocom build does not support it properly.
+6. **rtl_433 Windows release** (github.com/merbanan/rtl_433, Releases page), unzipped into
+   `tools/rtl_433`: its `librtlsdr.dll` runs the sweep (`rfsurvey/pysweep.py`). If `rtl_power.exe`
+   is in `tools/` it is used instead, but Windows Smart App Control blocks the unsigned copy in the
+   RTL-SDR Blog release. Leave Smart App Control on.
 7. **SDR++** (github.com/AlexandreRouma/SDRPlusPlus): free program with a live waterfall
    display. Handy for looking at a suspicious signal by eye and identifying it.
 

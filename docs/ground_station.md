@@ -130,10 +130,10 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
   It never opens a COM port that an aircraft profile uses, because opening
   a port resets the ESP32 on it. Numbers are for the last ~20 s, so you can walk
   around or switch transmitters on and off and watch the change.
-- **RTL-SDR**: *Start RTL-SDR sweep* runs `rtl_power` across 24-1766 MHz and
+- **RTL-SDR**: *Start RTL-SDR sweep* sweeps 24-1766 MHz and
   lists the strongest signals with their band (900 MHz control links, 1.2 GHz
-  video, GPS, cellular...). It needs the RTL-SDR Blog Windows release unzipped
-  into `rf_survey/tools/` (see `rf_survey/README.md`).
+  video, GPS, cellular...). The sweep (`rfsurvey/pysweep.py`) uses the RTL-SDR
+  library in `rf_survey/tools/rtl_433/`; the dongle needs the WinUSB driver (Zadig).
 - **Full survey + report** opens the graded survey (live dashboard in your
   browser, saved HTML report). The tab hands its hardware over and picks it
   back up when the survey window closes.

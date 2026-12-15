@@ -407,7 +407,7 @@ def _draw_ism(surf, inner, svc):
             text(surf, ln, (inner.x, y), AMBER, 13)
             y += ROW
         y += 8
-    sdr = svc.sdr.snapshot() if svc.sdr is not None else None
+    sdr = svc.sdr_snapshot()
     if sdr and sdr.get("peaks"):
         text(surf, "RTL-SDR signals - click one: what it is, and whether you can view it", (inner.x, y), DIM, 12)
         y += ROW

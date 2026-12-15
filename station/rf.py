@@ -151,22 +151,43 @@ class RfService:
             self.ism.stop()
         if self.sdr is not None:
             return
-        self._sdr_stop.clear()
-        self.sdr = sdrmod.SdrCollector()
-        self.sdr_status = "RTL-SDR: starting sweep 24-1766 MHz..."
+        stop = self._sdr_stop = threading.Event()      # one per run, so an old run can't miss its stop
+        sdr = self.sdr = sdrmod.SdrCollector()
+        self.sdr_status = "RTL-SDR: starting sweep 24-1766 MHz (about 35 s per sweep)..."
+
+        def say(msg):
+            if self.sdr is sdr:
+                self.sdr_status = msg
 
         def run():
             try:
-                self.sdr.run(None, self._sdr_stop, progress=lambda m: setattr(self, "sdr_status", m))
-                self.sdr_status = "RTL-SDR: stopped"
+                sdr.run(None, stop, progress=say)
+                say("RTL-SDR: the sweep stopped (unplugged?)")
             except (sdrmod.SdrNotFound, sdrmod.SdrError) as e:
-                self.sdr_status = f"RTL-SDR: {e}"
+                say(f"RTL-SDR: {e}")
+            if self.sdr is sdr:
                 self.sdr = None
-        threading.Thread(target=run, name="rf-sdr", daemon=True).start()
+        self._sdr_thread = threading.Thread(target=run, name="rf-sdr", daemon=True)
+        self._sdr_thread.start()
+
+    def sdr_snapshot(self):
+        """The sweep so far, or None. Recomputed twice a second at most (it's asked for every frame)."""
+        sdr = self.sdr
+        if sdr is None:
+            return None
+        if self._sdr_cache[0] is not sdr or time.monotonic() - self._sdr_cache[1] > 0.5:
+            self._sdr_cache = (sdr, time.monotonic(), sdr.snapshot())
+        return self._sdr_cache[2]
+
+    _sdr_cache = (None, 0.0, None)
+    _sdr_thread = None
 
     def stop_sdr(self):
         self._sdr_stop.set()
         self.sdr = None
+        if self._sdr_thread is not None:
+            self._sdr_thread.join(3)     # wait until the dongle is free for the next program
+            self._sdr_thread = None
         self.sdr_status = "RTL-SDR: off"
 
     # -- full survey -------------------------------------------------------
@@ -192,7 +213,7 @@ class RfService:
         self.ism.stop()
         self._stop.set()
         self._halt.set()
-        self._sdr_stop.set()
+        self.stop_sdr()
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +356,7 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None, hits=None
     # --- wide sweep (RTL-SDR) ---
     sx = W * 40 // 100
     inner = panel(surf, (sx, y2, W - sx - 8, h2), "Wide sweep 24-1766 MHz (RTL-SDR)", "dB, max-hold")
-    s = svc.sdr.snapshot() if svc.sdr is not None else None
+    s = svc.sdr_snapshot()
     if s and s.get("spectrum"):
         sp = s["spectrum"]
         vals = [v for v in sp["max"] if v is not None]
@@ -367,8 +388,8 @@ def draw_rf(surf, svc: RfService, buttons: dict, offset, history=None, hits=None
         msg, col = svc.sdr_status, AMBER if "RTL-SDR:" in svc.sdr_status and "off" not in svc.sdr_status else DIM
         if svc.sdr is None and "off" in msg:
             if not _have_rtl_power():
-                msg, col = ("rtl_power (the sweep program) isn't installed: unzip the RTL-SDR Blog Windows "
-                            "release into rf_survey/tools/ (see rf_survey/README.md)."), AMBER
+                msg, col = ("The RTL-SDR library isn't installed: unzip the rtl_433 Windows release into "
+                            "rf_survey/tools/rtl_433/ (see rf_survey/README.md)."), AMBER
             else:
                 msg = ("Plug in the RTL-SDR and press Start RTL-SDR sweep: it shows everything from 24 MHz to "
                        "1.77 GHz (900 MHz control links, 1.2 GHz video, GPS, cellular), with what each peak "
