@@ -73,17 +73,20 @@ def _highpass(cut: float):
 
 class Demod:
     """One signal out of a capture, as 48 kHz sound. mode: wfm (broadcast FM), nfm (two-way radio,
-    weather radio), am (aircraft)."""
+    weather radio), am (aircraft). Returns mono, or (samples, 2) when `stereo` is True and the mode is wfm."""
     WIDTH = {"wfm": 200e3, "nfm": 12.5e3, "am": 9e3}
 
-    def __init__(self, rate: float, block: int, mode: str):
+    def __init__(self, rate: float, block: int, mode: str, stereo: bool = False):
         self.mode = mode
+        self.stereo, self.blend = stereo, 0.0        # blend: 0 = mono, 1 = full stereo
         self.mpx_rate = 240_000 if mode == "wfm" else AUDIO_RATE
         cut, trans = {"wfm": (95e3, 22e3), "nfm": (6.5e3, 2.5e3), "am": (4.5e3, 1.5e3)}[mode]
         self.chan = Channel(rate, self.mpx_rate, block, cut, trans)
         b = int(block * self.mpx_rate / rate)
         if mode == "wfm":
             self.audio = Channel(self.mpx_rate, AUDIO_RATE, b, 15e3, 2e3, _deemphasis(75e-6))
+            self.diff = Channel(self.mpx_rate, AUDIO_RATE, b, 15e3, 2e3, _deemphasis(75e-6))
+            self.pilot = Channel(self.mpx_rate, AUDIO_RATE, b, 200, 200)
         elif mode == "nfm":
             self.audio = Channel(AUDIO_RATE, AUDIO_RATE, b, 3400, 600, _highpass(300))
         else:
@@ -106,7 +109,24 @@ class Demod:
         fm = np.angle(joined[1:] * np.conj(joined[:-1])) * (self.mpx_rate / (2 * np.pi * dev))
         self.mpx = fm
         out = self.audio(fm).real
+        if self.mode == "wfm" and (self.stereo or self.blend):
+            d = self._difference(fm)
+            out = np.stack([out + d, out - d], 1)
         return np.clip(out * (0.8 if self.mode == "wfm" else 1.6), -1, 1).astype(np.float32)
+
+
+    def _difference(self, fm: np.ndarray) -> np.ndarray:
+        """(left - right) / 2. Stereo FM sends it on a hidden 38 kHz carrier, with a steady 19 kHz pilot tone at
+        half that frequency to unlock it. Weak stations fade to mono, where they hiss far less."""
+        p = self.pilot(fm, 19e3)
+        s = self.diff(fm, 38e3)
+        level = np.abs(p)
+        steady = float(level.mean() / (level.std() + 1e-9))
+        want = min(1.0, max(0.0, (steady - 4) / 6)) if self.stereo and 2 * level.mean() > 0.03 else 0.0
+        turn = p * p / np.maximum(level * level, 1e-12)
+        ramp = np.linspace(self.blend, want, len(s), dtype=np.float32)
+        self.blend = want
+        return 2 * (s * np.conj(turn)).imag * ramp
 
 
 def channel_snr(db: np.ndarray, rate: float, offset: float, width: float) -> float:

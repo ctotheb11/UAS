@@ -36,6 +36,31 @@ def test_fm_audio_comes_out_at_the_right_pitch():
         assert abs(k * dsp.AUDIO_RATE / n - 1000) < 15, mode
 
 
+def test_fm_stereo_keeps_left_and_right_apart():
+    n = 8
+    t = np.arange(BLOCK * n) / RATE
+    left, right = np.sin(2 * np.pi * 1000 * t), np.sin(2 * np.pi * 400 * t)
+    th = 2 * np.pi * 19000 * t + 0.7
+
+    def play(pilot, stereo):
+        mpx = 0.45 * (left + right) + pilot * 0.45 * (left - right) * np.sin(2 * th) + pilot * 0.1 * np.sin(th)
+        iq = 0.4 * np.exp(2j * np.pi * 75e3 * np.cumsum(mpx) / RATE)
+        raw = np.clip(np.stack([iq.real, iq.imag], 1).ravel() * 127.5 + 127.5, 0, 255).astype(np.uint8)
+        dem = dsp.Demod(RATE, BLOCK, "wfm", stereo)
+        out = [dem(dsp.to_iq(raw[i * 2 * BLOCK:(i + 1) * 2 * BLOCK]), 0) for i in range(n)]
+        return np.concatenate(out[3:]), dem
+
+    def tone(x, f):
+        return abs(np.mean(x * np.exp(-2j * np.pi * f * np.arange(len(x)) / dsp.AUDIO_RATE)))
+    out, dem = play(1, True)
+    assert dem.blend > 0.9
+    assert tone(out[:, 0], 1000) > 20 * tone(out[:, 0], 400)          # left has only the left tone (26 dB)
+    assert tone(out[:, 1], 400) > 20 * tone(out[:, 1], 1000)
+    out, dem = play(0, True)                                        # a mono station stays mono
+    assert dem.blend == 0 and np.allclose(out[:, 0], out[:, 1])
+    assert play(1, False)[0].ndim == 1
+
+
 def test_adsb_reference_messages():
     d = dsp.AdsbDecoder()
     d.decode(bytes.fromhex("8D40621D58C382D690C8AC2863A7"), 1.0)
@@ -92,7 +117,7 @@ def test_recording_runs_until_stopped(tmp_path, monkeypatch):
     monkeypatch.setattr(radio, "SPARE", 0)
     src = SimpleNamespace(center=98.55e6, rate=RATE, block=100)
     r = radio.Recorder(src, 98.3e6, "wfm", "x")
-    raw, audio = np.zeros(200, np.uint8), np.zeros(4800)
+    raw, audio = np.zeros(200, np.uint8), np.zeros((4800, 2))
     assert all(r.add(raw, audio) for _ in range(1200))        # two minutes: no time limit
     r.close()
     assert json.loads(next(tmp_path.glob("*.json")).read_text())["seconds"] == 120
@@ -101,6 +126,26 @@ def test_recording_runs_until_stopped(tmp_path, monkeypatch):
     r.f, r.wav = open(tmp_path / "z", "wb"), None
     assert r.add(raw, None) is False
     r.f.close()
+
+
+def test_sound_plays_at_the_right_speed(monkeypatch):
+    """The output must open exactly as asked, or sound plays at the wrong speed."""
+    import time
+    import pygame
+    from rfsurvey.radio import Speaker
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    pygame.mixer.quit()
+    sp = Speaker()
+    try:
+        end = time.time() + 5
+        while not sp.ready and time.time() < end:
+            time.sleep(0.02)
+        assert sp.ready and pygame.mixer.get_init() == (dsp.AUDIO_RATE, -16, 2)
+        assert abs(pygame.mixer.Sound(buffer=bytes(4 * dsp.AUDIO_RATE)).get_length() - 1) < 0.01
+    finally:
+        sp._stop = True
+        time.sleep(0.6)
+        pygame.mixer.quit()
 
 
 def test_client_turns_events_into_a_list():

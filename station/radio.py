@@ -55,6 +55,7 @@ class RadioService:
         self.last_recording = ""
         self.volume = 0.7
         self.muted = False
+        self.stereo = True
         self.proc = None
         self._offline = False
         self._lib = None
@@ -139,6 +140,7 @@ class RadioService:
         self.proc = proc
         threading.Thread(target=self._read, args=(proc,), name="radio-read", daemon=True).start()
         self.send(cmd="volume", value=0 if self.muted else self.volume)
+        self.send(cmd="stereo", on=self.stereo)
         if self.job:
             self.send(**self.job)
 
@@ -343,6 +345,10 @@ class RadioService:
     def set_volume(self, v: float) -> None:
         self.volume, self.muted = max(0.0, min(1.0, v)), False
         self.send(cmd="volume", value=self.volume)
+
+    def set_stereo(self, on: bool) -> None:
+        self.stereo = on
+        self.send(cmd="stereo", on=on)
 
     def toggle_mute(self) -> None:
         self.muted = not self.muted

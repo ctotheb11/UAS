@@ -130,6 +130,8 @@ class Station:
         sc = self.cfg.get("scanner") or {}
         flight_ports = {p for m in self.models.values() if (p := serial_port_of(m.backend, m.backend_opts))}
         self.rf = RfService(sc.get("port"), lambda: flight_ports) if sc.get("enabled", True) else None
+        if self.rf:
+            self.rf.radio.set_stereo(bool(self.state["stereo"]))
         ad = self.cfg.get("adsb") or {}
         self.adsb = AdsbClient(ad.get("host", "127.0.0.1"), int(ad.get("port", 30003))) \
             if ad.get("enabled", True) else None
@@ -479,6 +481,8 @@ class Station:
             self.history.sample(snap, heard_now(nets, talk, ble))
             self.alerts.check(self.rf.tracker.drones(), nets, ble, snap, self.history, self.state.mine_set(),
                               peaks=self.rf.radio.signals())
+        if self.rf:
+            self.state["stereo"] = self.rf.radio.stereo
         self.state["grid"] = self.grid
         self.state["video_index"] = self.vidx
         self.state["overlay"] = self.overlay

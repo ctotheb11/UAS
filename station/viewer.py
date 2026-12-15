@@ -312,7 +312,14 @@ class Viewer:
         for m, lab in (("wfm", "Wide FM"), ("nfm", "Narrow FM"), ("am", "AM")):
             bx = button(surf, hits, offset, bx, y, lab, lambda m=m: radio.send(cmd="tune", freq=mhz * 1e6, mode=m),
                         active=live.get("mode") == m)
-        return y + 40
+        y += 34
+        if live.get("mode") == "wfm":                  # only broadcast FM is sent in stereo
+            bx = button(surf, hits, offset, x, y, "Stereo", lambda: radio.set_stereo(True), active=radio.stereo)
+            bx = button(surf, hits, offset, bx, y, "Mono", lambda: radio.set_stereo(False), active=not radio.stereo)
+            text(surf, "" if not radio.stereo else "in stereo" if live.get("stereo") else "weak or mono station",
+                 (bx + 4, y + 7), GREEN if live.get("stereo") else DIM, 12, maxw=r.right - bx - 12)
+            y += 34
+        return y + 6
 
     def _record(self, surf, radio, live, r, offset, hits, mhz, rds, x, y, w):
         rec, rate = live.get("rec"), live.get("rate", 2.4e6)

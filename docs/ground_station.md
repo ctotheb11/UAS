@@ -147,7 +147,7 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 
 | Signal | What you get |
 |---|---|
-| FM radio | sound, station name and song text (RDS) |
+| FM radio | sound (stereo, or mono with the switch; weak stations fade to mono), station name and song text (RDS) |
 | NOAA weather, aircraft voice, marine, ham, two-way radio | sound, when someone is talking and it isn't digital |
 | 433 / 915 MHz sensors and remotes | names and readings (rtl_433) |
 | Aircraft (ADS-B) | flight, height, speed, position; also on DETECT |

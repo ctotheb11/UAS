@@ -199,11 +199,12 @@ class Recording:
 
 
 class Speaker:
-    """Plays 48 kHz mono through Windows' default output; keeps looking for one if there is none."""
+    """Plays 48 kHz stereo through Windows' default output; keeps looking for one if there is none."""
 
     def __init__(self):
         self.q: queue.Queue = queue.Queue(maxsize=30)
         self.ready, self.volume, self.error = False, 0.7, ""
+        self.gaps = 0                                # times the sound had to (re)start
         self._stop = False
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -242,7 +243,8 @@ class Speaker:
                     time.sleep(2)
                     continue
                 try:
-                    pygame.mixer.init(dsp.AUDIO_RATE, -16, 1, 1024)
+                    # no changes allowed, or a different device would play it at the wrong speed
+                    pygame.mixer.init(dsp.AUDIO_RATE, -16, 2, 1024, allowedchanges=0)
                     ch = pygame.mixer.Channel(0)
                     self.ready, self.error = True, ""
                 except pygame.error as exc:
@@ -254,7 +256,11 @@ class Speaker:
             except queue.Empty:
                 continue
             snd = pygame.mixer.Sound(buffer=data)
-            if not ch.get_busy():
+            if not ch.get_busy():                    # starting, or ran dry: build a small cushion first
+                self.gaps += 1
+                end = time.monotonic() + 0.5
+                while self.q.qsize() < 2 and time.monotonic() < end:
+                    time.sleep(0.005)
                 ch.play(snd)
             else:
                 while ch.get_queue() is not None and not self._stop:
@@ -317,7 +323,7 @@ class Recorder:
         self.wav = None
         if mode in ("wfm", "nfm", "am"):
             self.wav = wave.open(str(self.path.with_suffix(".wav")), "wb")
-            self.wav.setnchannels(1)
+            self.wav.setnchannels(2)
             self.wav.setsampwidth(2)
             self.wav.setframerate(dsp.AUDIO_RATE)
 
@@ -356,6 +362,7 @@ class Engine:
         self.quit = False
         self.d = RadioDongle(gain_db) if need_dongle else None
         self.speaker = Speaker()
+        self.stereo = True
         self.adsb = dsp.AdsbDecoder()
         self.levels: dict[int, float] = {}          # FM channel (100 kHz units) -> dB, from the last sweep
         self.named: dict[int, float] = {}           # FM channel -> when its name was last looked for
@@ -381,6 +388,8 @@ class Engine:
                 self.quit = True
             elif c["cmd"] == "volume":
                 self.speaker.volume = float(c["value"])
+            elif c["cmd"] == "stereo":
+                self.stereo = bool(c["on"])
             elif c["cmd"] in ("auto", "listen", "play"):
                 self.want, self.new = c, True
             elif job is not None:
@@ -604,7 +613,10 @@ class Engine:
                 snr = dsp.channel_snr(db, src.rate, off, width)
                 audio = None
                 if st["dem"] is not None:
+                    st["dem"].stereo = self.stereo
                     audio = st["dem"](iq, off)
+                    if audio.ndim == 1:
+                        audio = np.stack([audio, audio], 1)
                     if st["mode"] != "wfm":         # two-way channels are silent between calls: mute the hiss
                         st["hold"] = 8 if snr >= 9 else max(0, st["hold"] - 1)
                         if not st["hold"]:
@@ -626,6 +638,7 @@ class Engine:
                     emit("note", text="Recording stopped and saved: the disk is nearly full.")
                 emit("live", center=src.center, rate=src.rate, freq=st["freq"], mode=st["mode"], snr=round(snr, 1),
                      open=st["open"], db=pack(db), loud=round(float(np.sqrt(np.mean(audio ** 2))), 3) if audio is not None else 0,
+                     stereo=st["dem"] is not None and st["dem"].blend > 0.3,
                      sound="ok" if self.speaker.ready else "none", lost=getattr(src, "lost", 0),
                      rec=st["rec"].done / 10 if st["rec"] else None, pos=src.pos / 10 if play else None)
         finally:
