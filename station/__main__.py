@@ -829,7 +829,7 @@ def main(argv=None):
                      (20, 20), RED, 16, True)
                 text(win, "Click another module to carry on.", (20, 44), FG, 15)
             pygame.display.flip()
-            clock.tick(LOOP_HZ)
+            clock.tick(LOOP_HZ if st.eng.armed or st.tab in ("fly", "video") else 20)      # charts change slower
             n += 1
             if args.frames and n >= args.frames:
                 running = False
