@@ -18,8 +18,8 @@ One window that combines everything in this repo:
 2. **RF SPECTRUM** fills in with what's around you (the first sweep takes ~35 s).
 3. Click a signal, or a tile such as *FM radio*, to open **RF IDENTIFY**.
 4. Click a signal there to open it **live**: its spectrum, the sound or decoded
-   data, what it is, and whether it's encrypted and why. **Record 30 s / 60 s**
-   saves a snapshot to go through later on the *Recordings* page.
+   data, what it is, and whether it's encrypted and why. **Start recording**
+   saves everything until you press **Stop recording**; go through it later on *Recordings*.
 
 FLY and VIDEO, on the right of the header, are for when an aircraft is built.
 
@@ -157,7 +157,8 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 
 ### Recordings
 
-Saved in `RF Recordings` in your user folder (outside OneDrive: 60 s is about 290 MB).
+Saved in `RF Recordings` in your user folder (outside OneDrive), about 290 MB a minute. Recording
+stops by itself only if the disk gets down to 5 GB free.
 A recording holds everything in the 2.4 MHz shown, so you can tune to any signal inside
 it afterwards. The sound of the signal you were on is also saved as a `.wav`. They play
 without the dongle.

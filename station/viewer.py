@@ -315,23 +315,27 @@ class Viewer:
         return y + 40
 
     def _record(self, surf, radio, live, r, offset, hits, mhz, rds, x, y, w):
-        rec = live.get("rec")
+        rec, rate = live.get("rec"), live.get("rate", 2.4e6)
         if rec is not None:
-            dot(surf, (x + 6, y + 13), RED, 6)
-            text(surf, f"Recording, {rec:.0f} s left", (x + 20, y + 5), RED, 14, True)
-            button(surf, hits, offset, r.right - 78, y, "Stop", lambda: radio.send(cmd="stop_record"), w=64)
-            return y + 36
-        if not signals.may_record(mhz):
+            button(surf, hits, offset, x, y, "Stop recording", lambda: radio.send(cmd="stop_record"), col=(170, 40, 48))
+            if time.time() % 1 < 0.6:
+                dot(surf, (x + 150, y + 14), RED, 6)
+            size = rec * rate * 2 / 1e6
+            text(surf, f"{int(rec) // 60}:{int(rec) % 60:02d}   " + (f"{size:.0f} MB" if size < 1000 else
+                                                                    f"{size / 1000:.1f} GB"), (x + 164, y + 6), FG, 14, True)
+            y += 34
+            msg = "Recording until you press Stop. Going back to the list also stops and saves it."
+        elif not signals.may_record(mhz):
             text(surf, "Recording is off for this band: it's private.", (x, y), DIM, 12, maxw=w)
             return y + 18
-        lab = rds.get("name") or self.sig.get("name") or self.sig["what"]
-        bx = x
-        for secs in (30, 60):
-            bx = button(surf, hits, offset, bx, y, f"Record {secs} s",
-                        lambda s=secs: radio.send(cmd="record", seconds=s, label=lab), col=(120, 42, 48))
-        y += 34
-        for ln in wrap("Saves everything in this chart, so you can tune to any signal in it later. "
-                       f"60 s is about {live.get('rate', 2.4e6) * 120 / 1e6:.0f} MB.", w, 11):
+        else:
+            lab = rds.get("name") or self.sig.get("name") or self.sig["what"]
+            button(surf, hits, offset, x, y, "Start recording", lambda: radio.send(cmd="record", label=lab),
+                   col=(120, 42, 48))
+            y += 34
+            msg = ("Saves everything in this chart until you stop it, so you can tune to any signal in it later. "
+                   f"About {rate * 120 / 1e6:.0f} MB a minute.")
+        for ln in wrap(msg, w, 11):
             text(surf, ln, (x, y), DIM, 11)
             y += 14
         return y

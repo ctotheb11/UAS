@@ -457,7 +457,7 @@ class IdentifyView:
         self._table(surf, (body.x + 8, body.y + 42, body.w - 8, body.h - 42), "rec",
                     [("Recorded", 20, None), ("MHz", 12, None), ("What", 34, None), ("Length", 9, None), ("Size", 10, None),
                      ("Sound file", 12, None), ("", 8, None)], rows, offset,
-                    "Nothing recorded yet. Open a signal on the RTL-SDR page and press Record 30 s or Record 60 s.")
+                    "Nothing recorded yet. Open a signal on the RTL-SDR page and press Start recording.")
 
     def _details(self, surf, offset, state, history, nets, talk, ble):
         kind, key = self.sel

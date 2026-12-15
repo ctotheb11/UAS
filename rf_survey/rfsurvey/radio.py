@@ -37,7 +37,8 @@ OFFSET = 250_000                   # tune beside the signal, away from the recei
 ISM_RATE = 1_000_000
 ADSB_RATE = 2_000_000
 CELLS = 1024
-REC_DIR = Path.home() / "RF Recordings"     # outside OneDrive: 60 s is ~290 MB
+REC_DIR = Path.home() / "RF Recordings"     # outside OneDrive: a minute is ~290 MB
+SPARE = 5e9                        # recording stops by itself when the disk gets this full
 _out_lock = threading.Lock()
 
 
@@ -161,7 +162,7 @@ class Recording:
         """Every signal in the recording: what rises above the noise at any moment of it."""
         n = 2400                                     # 1 kHz cells
         rows = [dsp.psd(dsp.to_iq(np.asarray(self.data[k * 2 * self.block:(k + 1) * 2 * self.block])), n, 20)
-                for k in range(self.blocks)]
+                for k in range(0, self.blocks, max(1, self.blocks // 300))]     # long ones: 300 looks at it
         if not rows:
             return []
         top = np.percentile(np.stack(rows), 95, axis=0)
@@ -302,18 +303,16 @@ class Sensors:
 
 
 class Recorder:
-    """Writes the capture, the sound (WAV) and a small description next to each other."""
+    """Writes the capture, the sound (WAV) and a small description next to each other, until it's stopped."""
 
-    def __init__(self, src, freq_hz: float, mode, seconds: float, label: str):
-        self.total = int(seconds * 10)
-        self.left = self.total
-        need = self.total * 2 * src.block
+    def __init__(self, src, freq_hz: float, mode, label: str):
+        self.done = 0                                # blocks of 0.1 s
         REC_DIR.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(REC_DIR).free < need + 2e9:
+        if self.full():
             raise RuntimeError("not enough free disk space to record")
         self.path = REC_DIR / f"{time.strftime('%Y-%m-%d_%H%M%S')}_{freq_hz / 1e6:.3f}MHz.cu8"
         self.meta = dict(center=src.center, rate=src.rate, freq_mhz=freq_hz / 1e6, mode=mode, label=label,
-                         started=time.strftime("%Y-%m-%d %H:%M:%S"), seconds=seconds)
+                         started=time.strftime("%Y-%m-%d %H:%M:%S"), seconds=0)
         self.f = open(self.path, "wb")
         self.wav = None
         if mode in ("wfm", "nfm", "am"):
@@ -322,19 +321,23 @@ class Recorder:
             self.wav.setsampwidth(2)
             self.wav.setframerate(dsp.AUDIO_RATE)
 
+    @staticmethod
+    def full() -> bool:
+        return shutil.disk_usage(REC_DIR).free < SPARE
+
     def add(self, raw, audio) -> bool:
-        """True when finished."""
+        """False when the disk is nearly full."""
         self.f.write(raw.tobytes())
         if self.wav is not None and audio is not None:
             self.wav.writeframes((np.clip(audio, -1, 1) * 32000).astype(np.int16).tobytes())
-        self.left -= 1
-        return self.left <= 0
+        self.done += 1
+        return self.done % 50 != 0 or not self.full()
 
     def close(self) -> None:
         self.f.close()
         if self.wav is not None:
             self.wav.close()
-        done = self.total - self.left
+        done = self.done
         if done < 5:                                 # under half a second: not worth keeping
             for ext in (".cu8", ".wav"):
                 self.path.with_suffix(ext).unlink(missing_ok=True)
@@ -551,7 +554,10 @@ class Engine:
                 if src.rate != RATE:
                     return
                 if abs(f - src.center) > RATE * 0.45:
-                    if play or st["rec"]:
+                    if play:
+                        return
+                    if st["rec"]:
+                        emit("note", text="Stop the recording first to tune further away.")
                         return
                     src.retune(f + OFFSET)
                 tune(f, cmd.get("mode"))
@@ -568,7 +574,7 @@ class Engine:
                     emit("note", text="Recording is off for this band: it's private by law and encrypted.")
                     return
                 try:
-                    st["rec"] = Recorder(src, st["freq"], st["mode"], float(cmd["seconds"]), cmd.get("label", ""))
+                    st["rec"] = Recorder(src, st["freq"], st["mode"], cmd.get("label", ""))
                 except (OSError, RuntimeError) as exc:
                     emit("note", text=f"can't record: {exc}")
             elif k == "stop_record" and st["rec"]:
@@ -614,13 +620,14 @@ class Engine:
                     sensors.feed(raw)
                 if mode == "adsb":
                     self.aircraft(raw)
-                if st["rec"] is not None and st["rec"].add(raw, audio):
+                if st["rec"] is not None and not st["rec"].add(raw, audio):
                     st["rec"].close()
                     st["rec"] = None
+                    emit("note", text="Recording stopped and saved: the disk is nearly full.")
                 emit("live", center=src.center, rate=src.rate, freq=st["freq"], mode=st["mode"], snr=round(snr, 1),
                      open=st["open"], db=pack(db), loud=round(float(np.sqrt(np.mean(audio ** 2))), 3) if audio is not None else 0,
                      sound="ok" if self.speaker.ready else "none", lost=getattr(src, "lost", 0),
-                     rec=st["rec"].left / 10 if st["rec"] else None, pos=src.pos / 10 if play else None)
+                     rec=st["rec"].done / 10 if st["rec"] else None, pos=src.pos / 10 if play else None)
         finally:
             if st["rec"] is not None:
                 st["rec"].close()

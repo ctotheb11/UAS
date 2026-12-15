@@ -85,6 +85,24 @@ def test_recording_lists_what_is_inside(tmp_path):
     r.close()
 
 
+def test_recording_runs_until_stopped(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from rfsurvey import radio
+    monkeypatch.setattr(radio, "REC_DIR", tmp_path)
+    monkeypatch.setattr(radio, "SPARE", 0)
+    src = SimpleNamespace(center=98.55e6, rate=RATE, block=100)
+    r = radio.Recorder(src, 98.3e6, "wfm", "x")
+    raw, audio = np.zeros(200, np.uint8), np.zeros(4800)
+    assert all(r.add(raw, audio) for _ in range(1200))        # two minutes: no time limit
+    r.close()
+    assert json.loads(next(tmp_path.glob("*.json")).read_text())["seconds"] == 120
+    monkeypatch.setattr(radio, "SPARE", 1e30)                 # a full disk ends it
+    r.done = 49
+    r.f, r.wav = open(tmp_path / "z", "wb"), None
+    assert r.add(raw, None) is False
+    r.f.close()
+
+
 def test_client_turns_events_into_a_list():
     from station.radio import RadioService
     r = RadioService(autostart=None)                # no engine: feed it by hand
