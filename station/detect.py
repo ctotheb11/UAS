@@ -2,7 +2,7 @@
 
   cyan    drones broadcasting Remote ID (ESP32 scanner, Wi-Fi + Bluetooth),
           with their pilot's position (small square) when they send it
-  amber   manned aircraft from ADS-B (dump1090 + RTL-SDR)
+  amber   manned aircraft from ADS-B (the RTL-SDR)
   green   your own aircraft, from its telemetry (MAVLink / Tello)
 
 No internet map: this works offline on a rooftop. Set your position in
@@ -156,13 +156,10 @@ def draw_detect(surf, drones, aircraft, own, home, adsb_status, buttons, offset,
     inner = panel(surf, (lx, top + h_rid, lw, H - top - h_rid - 8), f"Manned aircraft, ADS-B ({len(aircraft)})")
     y = inner.y
     if not aircraft:
-        if "connected" in adsb_status and "dis" not in adsb_status:
-            text(surf, "No aircraft in range right now.", (inner.x, y), DIM, 13)
-        else:
-            for i, ln in enumerate(("To see manned aircraft: plug in the RTL-SDR and run dump1090",
-                                    "with --net (see docs/ground_station.md). The RTL-SDR does one",
-                                    "job at a time: stop the RF sweep / 433 decoder first.")):
-                text(surf, ln, (inner.x, y + i * 17), DIM, 12, maxw=inner.w)
+        for i, ln in enumerate(("None heard yet. The RTL-SDR checks 1090 MHz for a few seconds every",
+                                "couple of minutes; an antenna at a window or outside hears many more.",
+                                "To stay on them: RF IDENTIFY, RTL-SDR, Aircraft.")):
+            text(surf, ln, (inner.x, y + i * 17), DIM, 12, maxw=inner.w)
     text(surf, "flight     alt ft   kt  dist", (inner.x, y), DIM, 12) if aircraft else None
     y += 16
     for a in aircraft:

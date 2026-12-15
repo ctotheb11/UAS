@@ -1,0 +1,177 @@
+"""The RTL-SDR side: demodulation, RDS / ADS-B decoding, naming signals, recordings, and the app's client."""
+import base64
+import json
+import os
+import sys
+
+import numpy as np
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [REPO, os.path.join(REPO, "rf_survey")]
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+
+from rfsurvey import dsp, signals                               # noqa: E402
+
+RATE, BLOCK = 2_400_000, 240_000
+BINS = int(round((signals.HI - signals.LO) / signals.BIN))
+
+
+def _fm(offset, tone, deviation, blocks=4):
+    t = np.arange(BLOCK * blocks) / RATE
+    iq = 0.4 * np.exp(1j * (2 * np.pi * offset * t - deviation / tone * np.cos(2 * np.pi * tone * t)))
+    return np.clip(np.stack([iq.real, iq.imag], 1).ravel() * 127.5 + 127.5, 0, 255).astype(np.uint8)
+
+
+def _tone_of(audio):
+    sp = np.abs(np.fft.rfft(audio * np.hanning(len(audio))))
+    return np.argmax(sp[20:]) * 1.0 + 20, len(audio)
+
+
+def test_fm_audio_comes_out_at_the_right_pitch():
+    for mode, dev in (("wfm", 50e3), ("nfm", 3e3)):
+        raw = _fm(-250e3, 1000.0, dev)
+        dem = dsp.Demod(RATE, BLOCK, mode)
+        out = np.concatenate([dem(dsp.to_iq(raw[i * 2 * BLOCK:(i + 1) * 2 * BLOCK]), -250e3) for i in range(4)])[4800:]
+        k, n = _tone_of(out)
+        assert abs(k * dsp.AUDIO_RATE / n - 1000) < 15, mode
+
+
+def test_adsb_reference_messages():
+    d = dsp.AdsbDecoder()
+    d.decode(bytes.fromhex("8D40621D58C382D690C8AC2863A7"), 1.0)
+    a = d.decode(bytes.fromhex("8D40621D58C386435CC412692AD6"), 1.5)
+    assert a["icao"].lower() == "40621d" and a["alt_ft"] == 38000
+    assert dsp.AdsbDecoder().decode(bytes.fromhex("8D4840D6202CC371C32CE0576098"), 1.0)["callsign"].strip() == "KLM1023"
+
+
+def _sweep(lines):
+    avg = np.random.default_rng(0).normal(-30, 0.5, BINS)
+    exact = (signals.LO + (np.arange(BINS) + 0.5) * signals.BIN) / 1e6
+    for mhz, width, db in lines:
+        hit = np.abs(exact - mhz) <= max(width / 2, 0.051)
+        avg[hit] += db
+        if width < 0.1:
+            exact[hit] = mhz
+    return avg, avg, exact
+
+
+def test_signals_are_named():
+    found = signals.find_signals(*_sweep([(98.3, 0.2, 30), (162.55, 0, 25), (875, 9, 30), (128.875, 0, 20)]))
+    by = {s["kind"]: s for s in found}
+    assert by["fm"]["freq_mhz"] == 98.3 and by["fm"]["mode"] == "wfm"
+    assert by["weather"]["freq_mhz"] == 162.55 and by["weather"]["access"] == "open"
+    assert by["cell"]["access"] == "encrypted" and by["cell"]["mode"] is None
+    assert by["air"]["mode"] == "am"
+
+
+def test_monitor_cable_tones_are_not_called_signals():
+    found = signals.find_signals(*_sweep([(49.5 * k, 0, 20) for k in (5, 6, 7, 22, 24, 26)]))
+    assert found and all("HDMI" in s["what"] and s["mode"] is None for s in found)
+
+
+def test_private_bands_are_never_heard_or_recorded():
+    for mhz in (617, 750, 800 + 75, 891, 929.6, 1712, 1765):
+        assert signals.audio_mode(mhz) is None and not signals.may_record(mhz), mhz
+    assert signals.audio_mode(98.3) == "wfm" and signals.may_record(98.3)
+
+
+def test_recording_lists_what_is_inside(tmp_path):
+    from rfsurvey.radio import Recording
+    raw = _fm(-250e3, 1000.0, 50e3, 6)
+    (tmp_path / "a.cu8").write_bytes(raw.tobytes())
+    (tmp_path / "a.json").write_text(json.dumps(dict(center=98.55e6, rate=RATE, freq_mhz=98.3, mode="wfm", seconds=0.6)))
+    r = Recording(str(tmp_path / "a.cu8"))
+    assert r.blocks == 6 and r.contents()[0]["freq_mhz"] == 98.3
+    r.close()
+
+
+def test_client_turns_events_into_a_list():
+    from station.radio import RadioService
+    r = RadioService(autostart=None)                # no engine: feed it by hand
+    avg, _, exact = _sweep([(98.3, 0.2, 30), (162.55, 0, 25)])
+    for i in range(0, BINS - 20, 20):
+        lo = signals.LO + i * signals.BIN
+        r.feed(dict(e="row", lo=lo, db=avg[i:i + 20].tolist(), x=(exact[i:i + 20] * 1e6 - lo).tolist()), now=100.0)
+    r.feed(dict(e="swept"), now=100.0)
+    r.feed(dict(e="rds", mhz=98.3, info=dict(name="XHPX", text="song")), now=101.0)
+    r.feed(dict(e="ism", line='{"model":"Acurite-Tower","id":7,"temperature_C":21.5,"freq":433.92}'), now=101.0)
+    r.feed(dict(e="adsb", a=dict(icao="40621d", alt_ft=38000)), now=101.0)
+    got = {s["kind"]: s for s in r.signals(now=102.0)}
+    assert got["fm"]["name"] == "XHPX" and got["fm"]["text"] == "song"
+    assert got["sensor"]["name"].startswith("Acurite-Tower") and "38,000 ft" in got["adsb"]["name"]
+    r.feed(dict(e="live", freq=98.3e6, db=base64.b64encode(bytes(1024)).decode(), rate=RATE, center=98.55e6))
+    assert len(r.live["spec"]) == 1024 and len(r.wf) == 1
+    r.feed(dict(e="fatal", text="usb_open error -3"))
+    assert "WinUSB" in r.problem
+
+
+def _station(monkeypatch, tmp_path):
+    import pygame
+    import station.__main__ as sm
+    import station.rf as rf
+    from station.radio import RadioService
+    from station.state import UiState
+    pygame.display.init()
+    pygame.font.init()
+    pygame.joystick.init()
+    win = pygame.display.set_mode((1280, 800))
+    monkeypatch.setattr(sm, "UiState", lambda: UiState(str(tmp_path / "s.yaml")))
+    monkeypatch.setattr(rf, "RadioService", lambda: RadioService(autostart=None))
+    monkeypatch.setattr(rf, "candidate_ports", lambda: [])
+
+    class Args:
+        tab = None
+    return sm, sm.Station(Args()), win, pygame
+
+
+def test_flight_controls_only_on_fly(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    key = next(k for k, a in st.code2action.items() if a in ("arm_toggle", "arm"))
+    press = pygame.event.Event(pygame.KEYDOWN, key=key, mod=0)
+    try:
+        assert st.tab == "rf"
+        st.handle(press)
+        assert not st.eng.armed
+        assert not any(n in ("video", "link") for n, _, _ in st.statuses(True))
+        st.draw(win, True)
+        assert st.tab_rects["fly"].x > 900 and st.tab_rects["video"].right <= 1280      # on the right side
+        st.set_tab("fly")
+        st.handle(press)
+        assert st.eng.armed
+        st.set_tab("rf")                             # Backspace still disarms anywhere
+        st.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_BACKSPACE, mod=0))
+        assert not st.eng.armed
+    finally:
+        st.close()
+
+
+def test_every_page_draws_and_opens_signals(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    r, sent = st.rf.radio, []
+    r.send = lambda **c: sent.append(c)
+    r.on = True
+    try:
+        avg, _, exact = _sweep([(98.3, 0.2, 30), (575, 6, 25), (875, 9, 30)])
+        r.avg[:], r.peak[:], r.exact[:] = avg, avg, exact
+        r.analyze(sm.time.time())
+        for i in range(20):
+            st.rf.book.feed_ap(f"00:11:22:33:44:{i:02X}", 1 + i % 13, -40 - i, i % 3 != 0, f"Net{i % 9}".encode().hex())
+            st.rf.book.feed_ble(f"5A:11:22:33:44:{i:02X}", -45 - i, 0x004C, 0x10, [], "")
+        st.draw(win, True)
+        for page in ("rtl", "wifi", "ble", "cc", "rec"):
+            st.click_target(("page", (page, None)))
+            st.draw(win, True)
+        st.idv.sel = ("wifi", "wifi:Net1")
+        st.idv.page = "wifi"
+        st.draw(win, True)
+        for s in r.signals():
+            st.click_target(("signal", s))
+            assert st.tab == "identify" and st.idv.viewing
+            r.feed(dict(e="live", freq=s["freq_mhz"] * 1e6, db=base64.b64encode(bytes(range(256)) * 4).decode(), rate=RATE,
+                        center=s["freq_mhz"] * 1e6, mode=s["mode"], snr=20, open=True, loud=0.1, sound="none", rec=None))
+            st.draw(win, True)
+        assert any(c["cmd"] == "listen" and c["mode"] == "wfm" for c in sent)
+        st.set_tab("rf")
+        assert not st.idv.viewing and sent[-1] == {"cmd": "auto"}
+    finally:
+        st.close()

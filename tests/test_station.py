@@ -377,8 +377,6 @@ def test_can_i_view_it():
     from station import viewable
     v = viewable.for_peak(1280.0, 8.0)
     assert v.can and v.action == ("video", viewable.ANALOG_FEED) and v.badge == "VIEW VIDEO"
-    assert viewable.for_peak(1090.0).action == ("detect", None)
-    assert viewable.for_peak(433.92, 0.1).action == ("ism", None)
     assert not viewable.for_peak(915.0, 6.0).can                 # hopping control link
     assert not viewable.for_peak(740.0, 10.0).can                # cellular
     drone = {"ssid": "TELLO-5A1B2C", "kind": "drone", "mine": False}

@@ -1,0 +1,361 @@
+"""One signal, live or from a recording: its spectrum, a waterfall, the sound or decoded data, what it is,
+and whether it's encrypted. Opened from RF IDENTIFY; the sweep carries on when you go back."""
+
+from __future__ import annotations
+import os
+import time
+
+import numpy as np
+import pygame
+
+from rfsurvey import signals
+from rfsurvey.radio import REC_DIR
+
+from . import spectrum as sp
+from .ism import describe
+from .ui import FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PANEL, text, panel, fmt_age, font, dot
+
+ACCESS = {"open": ("NOT ENCRYPTED", GREEN), "undecoded": ("NOT ENCRYPTED, BUT NOT VIEWABLE HERE", AMBER),
+          "mixed": ("SOME OPEN, SOME ENCRYPTED", AMBER), "encrypted": ("ENCRYPTED", RED),
+          "private": ("PRIVATE BY LAW", RED)}
+
+
+def wrap(msg, width, size):
+    f, out, cur = font(size), [], ""
+    for w in msg.split():
+        t = (cur + " " + w).strip()
+        if f.size(t)[0] > width and cur:
+            out.append(cur)
+            cur = w
+        else:
+            cur = t
+    return out + [cur] if cur else out
+
+
+def _lut():
+    stops = [(0, (8, 10, 18)), (70, (20, 40, 95)), (130, (30, 130, 150)), (190, (240, 205, 80)), (255, (255, 250, 235))]
+    xs = [s[0] for s in stops]
+    return np.stack([np.interp(np.arange(256), xs, [s[1][k] for s in stops]) for k in range(3)], 1).astype(np.uint8)
+
+
+LUT = _lut()
+
+
+def button(surf, hits, offset, x, y, label, do, active=False, col=None, w=None):
+    """A button that remembers its own action; returns the x after it."""
+    w = w or font(13, True).size(label)[0] + 22
+    r = pygame.Rect(x, y, w, 28)
+    pygame.draw.rect(surf, col or (BLUE if active else GRID), r, border_radius=6)
+    pygame.draw.rect(surf, col or BLUE, r, 1, border_radius=6)
+    text(surf, label, (r.centerx, r.y + 6), FG, 13, True, center=True)
+    hits.append((r.move(offset), lambda _pos: do()))
+    return r.right + 8
+
+
+class Viewer:
+    def __init__(self):
+        self.sig: dict = {}
+        self.rec: dict | None = None
+
+    def open(self, radio, sig):
+        self.sig, self.rec = dict(sig), None
+        radio.listen(sig)
+
+    def open_recording(self, radio, rec):
+        self.rec = rec
+        self.sig = self._describe(radio, rec["freq_mhz"])
+        radio.play(rec["path"])
+
+    @staticmethod
+    def _describe(radio, mhz):
+        near = [s for s in radio.signals() if abs(s["freq_mhz"] - mhz) < 0.006 and not s.get("decoded")]
+        if near:
+            return near[0]
+        s = signals.service_at(mhz)
+        return dict(freq_mhz=mhz, width_mhz=0.0, kind=s.kind, what=s.label, access=s.access, mode=s.mode, name="")
+
+    def tune(self, radio, mhz, mode=None):
+        s = self._describe(radio, mhz)
+        if s["kind"] == "fm":                                       # snap to the station (odd tenths)
+            mhz = round(round((mhz - 0.1) * 5) / 5 + 0.1, 1)
+            s = self._describe(radio, mhz)
+        self.sig = s
+        radio.send(cmd="tune", freq=mhz * 1e6, mode=mode)
+
+    # -- drawing --------------------------------------------------------------
+    def draw(self, surf, svc, offset, hits, scale, back):
+        radio = svc.radio
+        W, H = surf.get_size()
+        live, sig = radio.live, self.sig
+        job = radio.job or {}
+        play = job.get("cmd") == "play"
+        wide = sig["mode"] is None and sig.get("width_mhz", 0) > 2         # only its lower edge fits the chart
+        mhz = sig["freq_mhz"] if wide else live.get("freq", sig["freq_mhz"] * 1e6) / 1e6
+        col = sp.kind_col(sig["kind"])
+
+        x = button(surf, hits, offset, 10, 8, "< Back to the list", back)
+        rds = radio.rds.get(round(mhz, 1), {}) if sig["kind"] == "fm" else {}
+        name = " ".join(p for p in (rds.get("call", ""), rds.get("name", "")) if p) or sig.get("name") or sig["what"]
+        x += 8 + text(surf, f"{mhz:.4f}".rstrip("0").rstrip(".") + " MHz", (x + 8, 9), FG, 20, True) + 14
+        text(surf, name, (x, 12), col, 16, True, maxw=W - x - 210)
+        fresh = live and time.monotonic() - radio.last_t < 2
+        tag, tcol = (("RECORDING PLAYBACK", AMBER) if play else ("LIVE", GREEN) if fresh else ("TUNING...", AMBER))
+        dot(surf, (W - 20, 21), tcol)
+        text(surf, tag, (W - 32, 13), tcol, 13, True, right=True)
+
+        rw = min(360, W * 36 // 100)
+        lw = W - rw - 24
+        data_h = 150 if sig["mode"] in ("ism", "adsb") else 0
+        bar_h = 46 if play else 0
+        inner = panel(surf, (8, 44, lw, H - 52 - data_h - bar_h), "Recorded spectrum" if play else "Live spectrum",
+                      "wider than one capture: this is its lower edge" if wide else "click a signal to tune to it")
+        self._spectrum(surf, radio, live, inner, offset, hits, scale, live.get("freq", mhz * 1e6) / 1e6, col)
+        y = H - data_h - bar_h
+        if play:
+            self._timeline(surf, radio, live, job, pygame.Rect(8, y - 2, lw, bar_h - 4), offset, hits)
+            y += bar_h
+        if data_h:
+            self._decoded(surf, radio, pygame.Rect(8, y - 2, lw, data_h - 6))
+        self._side(surf, radio, live, pygame.Rect(lw + 16, 44, rw, H - 52), offset, hits, mhz, rds, play)
+
+    def _spectrum(self, surf, radio, live, inner, offset, hits, scale, mhz, col):
+        plot = pygame.Rect(inner.x, inner.y, inner.w, inner.h * 45 // 100)
+        fall = pygame.Rect(inner.x, plot.bottom + 18, inner.w, inner.bottom - plot.bottom - 18)
+        if live.get("spec") is None:
+            pygame.draw.rect(surf, sp.PLOT_BG, plot)
+            msg = radio.note if time.time() - radio.note_t < 10 else \
+                "Tuning..." if radio.on or (radio.job or {}).get("cmd") == "play" else \
+                "The RTL-SDR is switched off: turn it on in RF SPECTRUM to see this live."
+            text(surf, msg, plot.center, DIM, 14, center=True, maxw=plot.w)
+            return
+        spec = live["spec"]
+        n = len(spec)
+        cut = n // 25                                      # the very edges roll off
+        half = live["rate"] / 2e6 * (1 - 2 * cut / n)
+        c = live["center"] / 1e6
+        ax = sp.Axis(plot.x, plot.w, c - half, c + half)
+        part = spec[cut:n - cut]
+        floor = float(np.percentile(part, 20))
+        sp.frame(surf, plot, ax, 50)
+        ys = np.interp(np.linspace(0, len(part) - 1, plot.w), np.arange(len(part)), part) - floor
+        yy = plot.bottom - 1 - np.clip(ys, 0, 50) / 50 * (plot.h - 1)
+        pts = [(plot.x + i, int(v)) for i, v in enumerate(yy)]
+        pygame.draw.polygon(surf, sp.dim(col, 0.3), pts + [(plot.right - 1, plot.bottom - 1), (plot.x, plot.bottom - 1)])
+        pygame.draw.lines(surf, col, False, pts)
+        rows = None
+        for _ in range(3):
+            try:
+                rows = list(radio.wf)
+                break
+            except RuntimeError:                           # a new row arrived while copying
+                continue
+        if rows and fall.h > 20:
+            img = np.stack(rows[::-1])[:, cut:n - cut]
+            idx = np.clip((img - floor + 3) / 40 * 255, 0, 255).astype(np.uint8)
+            s = pygame.surfarray.make_surface(LUT[idx].swapaxes(0, 1))
+            surf.blit(pygame.transform.scale(s, (fall.w, max(1, fall.h * len(rows) // radio.wf.maxlen))), fall)
+            text(surf, "now", (fall.right - 4, fall.y + 2), FG, 11, right=True)
+            text(surf, f"{radio.wf.maxlen // 10} s ago", (fall.right - 4, fall.bottom - 14), DIM, 11, right=True)
+        width = {"wfm": 0.2, "nfm": 0.0125, "am": 0.009}.get(live.get("mode"), 0)
+        x0, x1 = ax.px(mhz - width / 2), ax.px(mhz + width / 2)
+        for r in (plot, fall):                             # where it's tuned
+            if r.h > 0:
+                mark = pygame.Surface((max(3, int(x1 - x0)), r.h), pygame.SRCALPHA)
+                mark.fill((255, 255, 255, 38))
+                surf.blit(mark, (int(x0), r.y))
+        m = sp.mouse_in(offset, scale)
+        area = pygame.Rect(plot.x, plot.y, plot.w, fall.bottom - plot.y)
+        if area.collidepoint(m):
+            f = ax.mhz(m[0])
+            sp.cursor(surf, area, ax, m, [f"{f:.4f} MHz", signals.service_at(f).label])
+        if live.get("rate") == 2_400_000:
+            hits.append((area.move(offset), lambda pos: self.tune(radio, self._snap(ax, part, pos[0] - offset[0]))))
+
+    @staticmethod
+    def _snap(ax, part, x):
+        """The middle of the strongest thing within a few pixels of the click."""
+        i = (x - ax.x) / ax.w * len(part)
+        a, b = max(0, int(i - 8)), min(len(part), int(i + 9))
+        k = a + int(np.argmax(part[a:b]))
+        if part[k] < np.percentile(part, 20) + 6:
+            k = i
+        mhz = ax.lo + (k + 0.5) / len(part) * (ax.hi - ax.lo)
+        return mhz if 88 <= mhz < 108 else signals._raster(mhz)
+
+    def _timeline(self, surf, radio, live, job, r, offset, hits):
+        total, pos = job.get("seconds") or self.rec["seconds"], live.get("pos") or 0
+        ended, paused = live.get("ended"), job.get("paused")
+
+        def play_pause():
+            if ended:
+                job["paused"] = False
+                radio.send(cmd="seek", seconds=0)
+            else:
+                job["paused"] = not paused
+            radio.send(cmd="pause", on=job["paused"])
+        x = button(surf, hits, offset, r.x, r.y + 6, "Play again" if ended else "Play" if paused else "Pause", play_pause,
+                   w=96)
+        line = pygame.Rect(x + 8, r.y + 16, r.right - x - 120, 8)
+        pygame.draw.rect(surf, GRID, line, border_radius=4)
+        done = int(line.w * min(1, pos / max(total, 0.1)))
+        pygame.draw.rect(surf, BLUE, (line.x, line.y, done, line.h), border_radius=4)
+        pygame.draw.circle(surf, FG, (line.x + done, line.centery), 7)
+        text(surf, f"{pos:.0f} / {total:.0f} s", (r.right, r.y + 12), FG, 13, right=True)
+
+        def seek(p):
+            k = max(0.0, min(1.0, (p[0] - offset[0] - line.x) / line.w))
+            radio.send(cmd="seek", seconds=k * total)
+        hits.append((line.inflate(10, 24).move(offset), seek))
+
+    def _decoded(self, surf, radio, r):
+        if self.sig["mode"] == "adsb":
+            rows = radio.aircraft()
+            inner = panel(surf, r, f"Aircraft ({len(rows)})", f"{radio.adsb_messages} messages this session")
+            lines = [(a.get("callsign") or a["icao"], "  ".join(
+                [f"address {a['icao']}"] + ([f"{a['alt_ft']:,.0f} ft"] if a.get("alt_ft") is not None else []) +
+                ([f"{a['speed_kt']:.0f} kt"] if a.get("speed_kt") else []) +
+                ([f"{a['lat']:.3f}, {a['lon']:.3f}"] if a.get("lat") is not None else [])), a["age_s"]) for a in rows]
+            empty = "Listening. Aircraft in view report about twice a second: an antenna near a window or outside helps."
+        else:
+            rows = radio.ism.devices()
+            inner = panel(surf, r, f"Decoded sensors and remotes ({len(rows)})",
+                          f"{radio.ism.messages} messages this session")
+            lines = [(f"{d['model']}  id {d['id']}", (f"{d['freq_mhz']:.3f} MHz  " if d.get("freq_mhz") else "") +
+                      f"x{d['count']}  " + describe(d["readings"]), d["age_s"]) for d in rows]
+            empty = ("Listening: the moving chart above is this band, live. Sensors report every 30-60 s, and remotes "
+                     "only when pressed; each one is named here.")
+        if not lines:
+            for i, ln in enumerate(wrap(empty, inner.w, 13)):
+                text(surf, ln, (inner.x, inner.y + 17 * i), DIM, 13)
+        y = inner.y
+        for name, detail, age in lines:
+            if y + 17 > inner.bottom:
+                break
+            w = max(170, text(surf, name, (inner.x, y), CYAN, 13, True, maxw=220))
+            text(surf, detail, (inner.x + w + 12, y), FG, 13, maxw=inner.w - w - 90)
+            text(surf, fmt_age(age) + " ago", (inner.right, y), DIM, 12, right=True)
+            y += 18
+
+    def _side(self, surf, radio, live, r, offset, hits, mhz, rds, play):
+        pygame.draw.rect(surf, PANEL, r, border_radius=8)
+        pygame.draw.rect(surf, GRID, r, 1, border_radius=8)
+        sig, x, y, w = self.sig, r.x + 14, r.y + 12, r.w - 28
+        rows = [("What", sig["what"])]
+        if rds.get("genre"):
+            rows.append(("Format", rds["genre"]))
+        if sig.get("width_mhz"):
+            wd = sig["width_mhz"]
+            rows.append(("Width", f"{wd:.1f} MHz" if wd >= 1 else f"{wd * 1000:.0f} kHz"))
+        if live.get("snr") is not None and live.get("mode"):
+            rows.append(("Strength", f"{live['snr']:.0f} dB above the noise"))
+        elif sig.get("above_floor_db"):
+            rows.append(("Strength", f"{sig['above_floor_db']:.0f} dB above the noise"))
+        for a, b in rows:
+            text(surf, a, (x, y), DIM, 13)
+            text(surf, b, (x + 76, y), FG, 13, maxw=w - 76)
+            y += 19
+        if rds.get("text"):
+            text(surf, "Now", (x, y), DIM, 13)
+            for ln in wrap(rds["text"], w - 76, 13)[:3]:
+                text(surf, ln, (x + 76, y), CYAN, 13)
+                y += 17
+            y += 2
+        word, acol = ACCESS[sig["access"]]
+        y += 6
+        lines = wrap(sig.get("why") or signals.service_at(mhz).why, w - 20, 12)
+        box = pygame.Rect(x - 4, y, w + 8, 32 + 15 * len(lines))
+        pygame.draw.rect(surf, (30, 35, 41), box, border_radius=6)
+        pygame.draw.rect(surf, acol, (box.x, box.y + 6, 3, box.h - 12))
+        text(surf, word, (x + 8, y + 7), acol, 13, True, maxw=w - 14)
+        for i, ln in enumerate(lines):
+            text(surf, ln, (x + 8, y + 26 + 15 * i), FG, 12)
+        y = box.bottom + 12
+
+        if signals.audio_mode(mhz) and live.get("rate", 2_400_000) == 2_400_000:
+            y = self._sound(surf, radio, live, r, offset, hits, mhz, x, y, w)
+        if play:
+            y = self._contents(surf, radio, r, offset, hits, mhz, x, y, w)
+        else:
+            y = self._record(surf, radio, live, r, offset, hits, mhz, rds, x, y, w)
+        if radio.note and time.time() - radio.note_t < 12 and y + 34 < r.bottom:
+            for ln in wrap(radio.note, w, 12)[:3]:
+                text(surf, ln, (x, y + 6), CYAN, 12)
+                y += 15
+
+    def _sound(self, surf, radio, live, r, offset, hits, mhz, x, y, w):
+        if live.get("sound") == "none":
+            for ln in wrap("No sound output on this PC: plug in headphones or speakers and it starts by itself. "
+                           "Recording still saves a sound file.", w, 12):
+                text(surf, ln, (x, y), AMBER, 12)
+                y += 15
+            y += 5
+        else:
+            bx = button(surf, hits, offset, x, y, "Unmute" if radio.muted else "Mute", radio.toggle_mute,
+                        active=radio.muted, w=78)
+            bar = pygame.Rect(bx + 34, y + 10, w - (bx - x) - 44, 8)
+            text(surf, "vol", (bx + 4, y + 6), DIM, 12)
+            pygame.draw.rect(surf, GRID, bar, border_radius=4)
+            k = 0 if radio.muted else radio.volume
+            pygame.draw.rect(surf, GREEN, (bar.x, bar.y, int(bar.w * k), bar.h), border_radius=4)
+            pygame.draw.circle(surf, FG, (bar.x + int(bar.w * k), bar.centery), 7)
+            hits.append((bar.inflate(14, 22).move(offset),
+                         lambda p: radio.set_volume((p[0] - offset[0] - bar.x) / bar.w)))
+            y += 36
+        quiet = live.get("mode") in ("nfm", "am") and not live.get("open")
+        text(surf, "Quiet: nobody is transmitting right now" if quiet else "Receiving sound" if live else "",
+             (x, y), DIM if quiet else GREEN, 12, maxw=w - 80)
+        lv = min(1.0, live.get("loud", 0) * 2.5)
+        pygame.draw.rect(surf, GRID, (r.right - 84, y + 4, 70, 6), border_radius=3)
+        pygame.draw.rect(surf, GREEN, (r.right - 84, y + 4, int(70 * lv), 6), border_radius=3)
+        y += 20
+        bx = x
+        for m, lab in (("wfm", "Wide FM"), ("nfm", "Narrow FM"), ("am", "AM")):
+            bx = button(surf, hits, offset, bx, y, lab, lambda m=m: radio.send(cmd="tune", freq=mhz * 1e6, mode=m),
+                        active=live.get("mode") == m)
+        return y + 40
+
+    def _record(self, surf, radio, live, r, offset, hits, mhz, rds, x, y, w):
+        rec = live.get("rec")
+        if rec is not None:
+            dot(surf, (x + 6, y + 13), RED, 6)
+            text(surf, f"Recording, {rec:.0f} s left", (x + 20, y + 5), RED, 14, True)
+            button(surf, hits, offset, r.right - 78, y, "Stop", lambda: radio.send(cmd="stop_record"), w=64)
+            return y + 36
+        if not signals.may_record(mhz):
+            text(surf, "Recording is off for this band: it's private.", (x, y), DIM, 12, maxw=w)
+            return y + 18
+        lab = rds.get("name") or self.sig.get("name") or self.sig["what"]
+        bx = x
+        for secs in (30, 60):
+            bx = button(surf, hits, offset, bx, y, f"Record {secs} s",
+                        lambda s=secs: radio.send(cmd="record", seconds=s, label=lab), col=(120, 42, 48))
+        y += 34
+        for ln in wrap("Saves everything in this chart, so you can tune to any signal in it later. "
+                       f"60 s is about {live.get('rate', 2.4e6) * 120 / 1e6:.0f} MB.", w, 11):
+            text(surf, ln, (x, y), DIM, 11)
+            y += 14
+        return y
+
+    def _contents(self, surf, radio, r, offset, hits, mhz, x, y, w):
+        text(surf, "Signals in this recording", (x, y), DIM, 14, True)
+        y += 22
+        for c in radio.contents:
+            if y + 22 > r.bottom - 40:
+                break
+            row = pygame.Rect(x - 4, y, w + 8, 21)
+            sel = abs(c["freq_mhz"] - mhz) < 0.004
+            pygame.draw.rect(surf, (30, 60, 80) if sel else (32, 36, 42), row, border_radius=5)
+            text(surf, f"{c['freq_mhz']:.3f}", (x + 2, y + 3), sp.kind_col(c["kind"]), 13, True)
+            nm = radio.rds.get(round(c["freq_mhz"], 1), {}).get("name") if c["kind"] == "fm" else ""
+            text(surf, nm or c["what"], (x + 72, y + 3), FG, 13, maxw=w - 130)
+            text(surf, f"+{c['snr']:.0f} dB", (row.right - 6, y + 4), DIM, 12, right=True)
+            hits.append((row.move(offset), lambda _p, f=c["freq_mhz"]: self.tune(radio, f)))
+            y += 24
+        button(surf, hits, offset, x, r.bottom - 38, "Show files", open_folder)
+        return y
+
+
+def open_folder():
+    REC_DIR.mkdir(parents=True, exist_ok=True)
+    if hasattr(os, "startfile"):
+        os.startfile(REC_DIR)

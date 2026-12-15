@@ -11,7 +11,7 @@ import yaml
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "ui_state.yaml")
 DEFAULTS = {
     "tab": None, "grid": False, "video_index": 0, "overlay": True, "range_m": None,
-    "window": [1280, 800], "scale": 1.0, "sound": True,
+    "window": [1280, 800], "scale": 1.0, "sound": True, "labels": True,
     "mine": [],          # keys of devices marked as yours: "wifi:<ssid>", "ble:<mac>", "mac:<mac>"
 }
 SCALES = [1.0, 1.25, 1.5]

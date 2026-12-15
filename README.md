@@ -2,10 +2,10 @@
 
 > **Start here: the UAS Ground Station** (`python -m station`, or double-click
 > `UAS Ground Station.bat` on Windows) puts everything below in one window,
-> in five modules: **RF SPECTRUM** (what's on the air, plus the full RF survey) → **RF IDENTIFY**
-> (what each signal is, and a VIEW button when it's something you can watch) → **DETECT**
-> (Remote ID drones, ADS-B aircraft and your own aircraft on one offline map) → **FLY** (any
-> aircraft in the fleet, keyboard/gamepad/RC transmitter, with its video) → **VIDEO** (every feed).
+> in five modules: **RF SPECTRUM** (overview: which sensors are listening, and everything on the air) →
+> **RF IDENTIFY** (each sensor's signals by name; open one live to hear or read it, and record it) →
+> **DETECT** (Remote ID drones and ADS-B aircraft on one offline map), plus **FLY** and **VIDEO** for the
+> aircraft.
 > See [`docs/ground_station.md`](docs/ground_station.md).
 
 A build-it-yourself uncrewed aircraft ecosystem: one laptop **keyboard cockpit**

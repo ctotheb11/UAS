@@ -1,31 +1,44 @@
-"""Identify tab: what is actually transmitting around you.
+"""RF IDENTIFY: each sensor on its own page, with its chart and a list of what it hears.
 
-  Wi-Fi networks        one row per network name (with how many access points),
-                        channel, security, and which ones are drones
-  Using the airtime     the devices keeping each Wi-Fi channel busy (interference)
-  Bluetooth devices     phones, trackers, headphones, PCs... from what they advertise
-  433 / 915 MHz devices sensors, remotes, meters decoded by rtl_433 on the RTL-SDR
+  RTL-SDR     every signal from 24 MHz to 1.77 GHz: exact frequency, name, what it is, whether it's open.
+              Click one to hear it, read it or look at it live, and to record it.
+  Wi-Fi       networks and the devices using the airtime, with channels, makers and addresses
+  Bluetooth   phones, trackers, headphones... with their addresses
+  CC2500      the raw 2.4 GHz spectrum (when fitted)
+  Recordings  saved captures; tune to anything inside them
 
-Click any row for its details and its signal over the last 10 minutes, and to
-mark it as yours: your own devices are greyed out, listed last, and never alert.
-Everything comes from what devices broadcast openly; nothing is decrypted.
-"""
+Everything comes from what devices send openly; nothing is decrypted."""
 
 from __future__ import annotations
 import time
-from collections import Counter
 
 import pygame
 
-from rfsurvey.identify import identify_peak, network_groups
-from .ism import describe
+from rfsurvey import signals
+from rfsurvey.identify import network_groups
+
+from . import spectrum as sp
 from . import viewable
+from .radio import recordings
+from .rf import LIGHT
 from .ui import (BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PURPLE, PANEL, text, panel, Button, sparkline,
-                 fmt_age)
+                 fmt_age, dot)
+from .viewer import Viewer, button, open_folder, wrap
 
 KIND_COL = {"drone": CYAN, "tracker": AMBER, "hotspot": PURPLE, "camera": PURPLE}
 MINE_COL = (88, 94, 102)
-ROW = 16
+PAGES = [("rtl", "RTL-SDR"), ("wifi", "Wi-Fi"), ("ble", "Bluetooth"), ("cc", "CC2500"), ("rec", "Recordings")]
+FILTERS = [   # name, kinds (None = all), MHz shown on the chart (None = everything)
+    ("All", None, None), ("FM radio", {"fm"}, (87, 109)), ("Television", {"tv"}, (52, 612)),
+    ("Aircraft", {"air", "adsb"}, None),
+    ("Two-way / weather", {"twoway", "weather", "marine", "ham", "safety", "mil"}, None),
+    ("Cell phones", {"cell"}, (610, 900)), ("Sensors", {"sensor"}, (430, 930)),
+    ("Other", {"other", "paging", "gps", "sat", "video", "data"}, None)]
+ACCESS = {"open": ("open", GREEN), "undecoded": ("open, no decoder here", AMBER), "mixed": ("some encrypted", AMBER),
+          "encrypted": ("encrypted", RED), "private": ("private by law", RED)}
+ACTION = {"wfm": "LISTEN", "nfm": "LISTEN", "am": "LISTEN", "ism": "DECODE", "adsb": "DECODE", None: "LOOK"}
+FULL = (24.0, 1766.0)
+ROW = 19
 
 
 def _sig_col(rssi):
@@ -58,209 +71,398 @@ def heard_now(nets, talk, ble) -> dict[str, int]:
     return out
 
 
-def view_of(kind, item):
-    if item is None:
-        return viewable.View(False, "Not heard in the last minute or two.")
-    if kind == "wifi":
-        return viewable.for_network(item)
-    if kind == "ble":
-        return viewable.for_ble(item)
-    if kind == "peak":
-        return viewable.for_peak(item["freq_mhz"], item.get("width_mhz", 0))
-    return viewable.for_talker(item)
-
-
 class IdentifyView:
     def __init__(self):
-        self.sel = None                   # (kind, key) of the row whose details are open
-        self.rows = []                    # (window rect, (kind, key)) for clicks
-        self.channel = None               # show only this Wi-Fi channel (clicked on RF SPECTRUM)
-        self.peaks = {}                   # key -> last copy of each RTL-SDR peak, so details survive a sweep
+        self.page = "rtl"
+        self.viewer = Viewer()
+        self.viewing = False
+        self.filter = 0
+        self.zoom = FULL
+        self.sort = "freq_mhz"
+        self.scroll: dict[str, int] = {}
+        self.scale = 1.0
+        self.sel = None                   # (kind, key) of the Wi-Fi / Bluetooth row whose details are open
+        self.channel = None               # only this Wi-Fi channel
         self.mine_btn = Button("Mark as mine", "mine")
         self.close_btn = Button("Close", "close")
         self.view_btn = Button("VIEW", "view")
-        self.filter_hit = pygame.Rect(0, 0, 0, 0)
         self.current_view = None
+        self.hits = []                    # (window rect, do(pos))
+        self.wheels = []                  # (window rect, do(steps, pos))
+        self.box_hit = pygame.Rect(0, 0, 0, 0)
+        self._recs, self._recs_t = [], -10.0
+        self.svc = None
 
     # -- input -------------------------------------------------------------
     def click(self, pos, state):
-        """Returns a message to flash, '' if handled quietly, ("action", action) to perform, None if not ours."""
+        """A message to flash, '' if handled quietly, ("action", action) to perform, None if not ours."""
         if self.sel:
             if self.current_view and self.current_view.action and self.view_btn.clicked(pos):
-                act = self.current_view.action
-                self.sel = None
+                act, self.sel = self.current_view.action, None
                 return ("action", act)
-            if self.sel[0] != "peak" and self.mine_btn.clicked(pos):
+            if self.mine_btn.clicked(pos):
                 now_mine = state.toggle_mine(self.sel[1])
                 return "marked as yours: greyed out, listed last, no alerts" if now_mine else "no longer marked as yours"
-            if self.close_btn.clicked(pos) or not getattr(self, "box_hit", pygame.Rect(0, 0, 0, 0)).collidepoint(pos):
+            if self.close_btn.clicked(pos) or not self.box_hit.collidepoint(pos):
                 self.sel = None
-                return ""
             return ""
-        if self.filter_hit.collidepoint(pos):
-            self.channel = None
-            return ""
-        for r, sel in self.rows:
+        for r, do in reversed(self.hits):
             if r.collidepoint(pos):
-                self.sel = sel
+                do(pos)
                 return ""
         return None
 
-    def open(self, sel, peak=None):
-        """Open details from elsewhere (a click on RF SPECTRUM)."""
-        if peak is not None:
-            self.peaks[sel[1]] = dict(peak)
-        self.sel = sel
+    def wheel(self, steps, pos):
+        if self.sel:
+            return
+        for r, do in self.wheels:
+            if r.collidepoint(pos):
+                do(steps, pos)
+                return
+
+    def open(self, sel):
+        """Wi-Fi / Bluetooth details from elsewhere (an alert)."""
+        self.leave()
+        self.sel, self.page = sel, "ble" if sel[0] == "ble" else "wifi"
+
+    def open_signal(self, svc, sig):
+        self.svc, self.sel, self.page, self.viewing = svc, None, "rtl", True
+        self.viewer.open(svc.radio, sig)
+
+    def show(self, page, kind=None, channel=None):
+        self.leave()
+        self.sel, self.page, self.channel = None, page, channel
+        if page == "rtl" and kind is not None:
+            self._set_filter(next((i for i, f in enumerate(FILTERS) if f[1] and kind in f[1]), 0))
+
+    def leave(self):
+        """Close the live viewer; the radio goes back to listening to everything."""
+        if self.viewing and self.svc is not None:
+            self.svc.radio.back()
+        self.viewing = False
 
     def escape(self) -> bool:
         if self.sel:
             self.sel = None
             return True
+        if self.viewing:
+            self.leave()
+            return True
         return False
 
-    # -- drawing -------------------------------------------------------------
-    def draw(self, surf, svc, buttons, offset, state, history):
-        self.rows = []
-        ox, oy = offset
-        W, H = surf.get_size()
-        mine = state.mine_set()
-        nets, talk, ble = current_lists(svc, mine)
-        self.all_lists = (nets, talk, ble)
-        if self.channel is not None:
-            nets = [g for g in nets if self.channel in g["channels"]]
-            talk = [t for t in talk if t["channel"] == self.channel]
+    def _set_filter(self, i):
+        self.filter, self.zoom = i, FILTERS[i][2] or FULL
+        self.scroll["rtl"] = 0
 
-        x = 12
-        vend_btn = buttons["vendors"]
-        vend_btn.label = "Download vendor names" if "loaded" not in svc.vendor_status else "Vendor names loaded"
-        x = vend_btn.draw(surf, (x, 6), offset) + 8
-        ism_btn = buttons["ism_stop" if svc.ism.running else "ism_start"]
-        x = ism_btn.draw(surf, (x, 6), offset, active=svc.ism.running) + 12
-        self.filter_hit = pygame.Rect(0, 0, 0, 0)
-        if self.channel is not None:
-            w = text(surf, f"Showing Wi-Fi channel {self.channel} only  [show all]", (x, 12), AMBER, 13, True)
-            self.filter_hit = pygame.Rect(x, 6, w, 26).move(ox, oy)
+    def _zoom(self, axis, steps, x):
+        """Mouse wheel over the chart: zoom around the pointer."""
+        f = axis.mhz(x)
+        lo, hi = self.zoom
+        k = 0.8 ** steps
+        if axis.log:
+            lo, hi = f * (lo / f) ** k, f * (hi / f) ** k
         else:
-            note = svc.ism.status if not svc.ism.status.endswith(": off") else \
-                (svc.vendor_status if "download" in svc.vendor_status or "fail" in svc.vendor_status else
-                 "Click any row: what it is, and whether you can view it.  VIEW = something to watch.")
-            text(surf, note, (x, 12), DIM, 12, maxw=W - x - 12)
+            lo, hi = f - (f - lo) * k, f + (hi - f) * k
+        if hi - lo >= 1:
+            self.zoom = (max(FULL[0], lo), min(FULL[1], hi))
 
-        top = 42
-        colw = (W - 24) // 2
-        hl = (H - top - 16) * 55 // 100
-
-        def hit(rect, kind, key):
-            self.rows.append((pygame.Rect(rect).move(ox, oy), (kind, key)))
-
-        # ---- Wi-Fi networks ----
-        drones = sum(1 for g in nets if g["kind"] == "drone")
-        inner = panel(surf, (8, top, colw, hl), "Wi-Fi networks",
-                      f"{len(nets)} names, {sum(g['aps'] for g in nets)} access points"
-                      + (f", {drones} drone" if drones else ""))
-        y = inner.y
-        cw = inner.w * 50 // 100
-        for col_x, lab in ((0, "ch"), (44, "signal"), (100, "name"), (cw, "APs"), (cw + 34, "what it is")):
-            text(surf, lab, (inner.x + col_x, y), DIM, 12)
-        y += ROW
-        if not nets:
-            _empty(surf, inner, y, svc, "Wi-Fi networks")
-        for g in nets:
-            if y + ROW > inner.bottom:
-                break
-            col = MINE_COL if g["mine"] else KIND_COL.get(g["kind"], FG)
-            chs = ",".join(str(c) for c in g["channels"])
-            text(surf, chs, (inner.x, y), DIM, 13, maxw=42)
-            text(surf, f"{g['rssi']} dBm", (inner.x + 44, y), MINE_COL if g["mine"] else _sig_col(g["rssi"]), 13)
-            name = (g["ssid"] or "(hidden)") + ("" if g["secured"] else "  OPEN")
-            text(surf, name, (inner.x + 100, y), col, 13, maxw=cw - 104)
-            text(surf, f"x{g['aps']}" if g["aps"] > 1 else "", (inner.x + cw, y), DIM, 13)
-            what = ("mine: " if g["mine"] else "") + g["what"] + (
-                f"  ({g['vendor']})" if g["vendor"] and g["vendor"] != "private address" and not g["mine"] else "")
-            badge = viewable.for_network(g).badge
-            bw_ = _badge(surf, badge, (inner.right, y)) if badge else 0
-            text(surf, what, (inner.x + cw + 34, y), col if g["kind"] != "network" or g["mine"] else DIM, 13,
-                 maxw=inner.w - cw - 34 - bw_)
-            hit((inner.x, y, inner.w, ROW), "wifi", g["key"])
-            y += ROW
-
-        # ---- airtime users ----
-        inner = panel(surf, (8, top + hl + 8, colw, H - top - hl - 16), "Who is using the Wi-Fi airtime",
-                      "% of each channel")
-        y = inner.y
-        if not talk:
-            _empty(surf, inner, y, svc, "busy transmitters")
-        barw = 80
-        for t in talk:
-            if y + ROW > inner.bottom:
-                break
-            pct = t["busy_pct"]
-            col = MINE_COL if t["mine"] else RED if pct >= 20 else AMBER if pct >= 5 else GREEN
-            pygame.draw.rect(surf, GRID, (inner.x, y + 3, barw, 9))
-            pygame.draw.rect(surf, col, (inner.x, y + 3, max(1, int(barw * min(pct, 50) / 50)), 9))
-            text(surf, f"{pct:4.1f}%", (inner.x + barw + 6, y), col, 13)
-            who = f"network \"{t['network']}\"" if t["network"] else (t["vendor"] or "unknown maker")
-            text(surf, f"ch{t['channel']:<2} {who}" + ("  (mine)" if t["mine"] else ""),
-                 (inner.x + barw + 56, y), MINE_COL if t["mine"] else FG, 13, maxw=inner.w - barw - 56 - 150)
-            text(surf, t["mac"], (inner.right, y), DIM, 12, right=True)
-            hit((inner.x, y, inner.w, ROW), "talker", t["key"])
-            y += ROW
-
-        # ---- Bluetooth ----
-        rx = 16 + colw
-        inner = panel(surf, (rx, top, colw, hl), "Bluetooth devices", f"{len(ble)} heard")
-        y = inner.y
-        if not ble:
-            _empty(surf, inner, y, svc, "Bluetooth devices")
-        counts = Counter(d["what"] for d in ble if not d["mine"])
-        for what, n in counts.most_common(5):
-            if y + ROW > inner.bottom:
-                break
-            kind = next(d["kind"] for d in ble if d["what"] == what)
-            text(surf, f"{n:>3}", (inner.x, y), KIND_COL.get(kind, FG), 13, True)
-            text(surf, what, (inner.x + 34, y), KIND_COL.get(kind, FG), 13, maxw=inner.w - 34)
-            y += ROW
-        y += 4
-        if ble and y + ROW <= inner.bottom:
-            text(surf, "strongest (closest) first - click one for details:", (inner.x, y), DIM, 12)
-            y += ROW
-        for d in sorted(ble, key=lambda d: (d["mine"], -d["rssi"])):
-            if y + ROW > inner.bottom:
-                break
-            col = MINE_COL if d["mine"] else KIND_COL.get(d["kind"], FG)
-            text(surf, f"{d['rssi']}", (inner.x, y), MINE_COL if d["mine"] else _sig_col(d["rssi"]), 13)
-            label = d["what"] + (f' "{d["name"]}"' if d.get("name") else "") + ("  (mine)" if d["mine"] else "")
-            here = history.present_for(d["key"])
-            badge = viewable.for_ble(d).badge
-            if badge:
-                _badge(surf, badge, (inner.right - 190, y))
-            text(surf, label, (inner.x + 40, y), col, 13, maxw=inner.w - 40 - 190 - (80 if badge else 0))
-            text(surf, fmt_age(here) if here >= 60 else "", (inner.right - 130, y), DIM, 12, right=True)
-            text(surf, d["maker"] or "-", (inner.right, y), DIM, 12, right=True, maxw=124)
-            hit((inner.x, y, inner.w, ROW), "ble", d["key"])
-            y += ROW
-
-        # ---- 433 / 915 sensors + strongest RTL-SDR signals ----
-        inner = panel(surf, (rx, top + hl + 8, colw, H - top - hl - 16), "433 / 915 MHz devices (rtl_433)",
-                      f"{svc.ism.messages} messages" if svc.ism.running else "RTL-SDR")
-        for rect, peak in _draw_ism(surf, inner, svc):
-            key = f"peak:{peak['freq_mhz']:.2f}"
-            self.peaks[key] = dict(peak)
-            hit(rect, "peak", key)
-
+    # -- drawing -------------------------------------------------------------
+    def draw(self, surf, svc, offset, state, history, scale=1.0):
+        self.hits, self.wheels, self.svc, self.scale = [], [], svc, scale
         self.box_hit = pygame.Rect(0, 0, 0, 0)
+        labels = bool(state["labels"])
+        if self.viewing and svc.radio.job is None:       # switched off meanwhile
+            self.viewing = False
+        if self.viewing:
+            self.viewer.draw(surf, svc, offset, self.hits, scale, self.leave)
+            return
+        W, H = surf.get_size()
+        lights = {s["id"]: s for s in svc.sensors()}
+        x = 10
+        for key, name in PAGES:
+            r = pygame.Rect(x, 8, 132, 30)
+            sel = self.page == key
+            pygame.draw.rect(surf, (36, 66, 92) if sel else PANEL, r, border_radius=6)
+            pygame.draw.rect(surf, BLUE if sel else GRID, r, 1, border_radius=6)
+            s = lights.get({"wifi": "esp", "ble": "esp"}.get(key, key))
+            if s:
+                dot(surf, (r.x + 15, r.centery), LIGHT[s["state"]], 5)
+            text(surf, name, (r.x + (26 if s else 14), r.y + 7), FG if sel else DIM, 14, True)
+            self.hits.append((r.move(offset), lambda _p, k=key: self.show(k)))
+            x += 138
+        button(surf, self.hits, offset, W - 112, 9, "Labels: on" if labels else "Labels: off",
+               lambda: state.__setitem__("labels", not labels), active=labels, w=102)
+        nets, talk, ble = self.all_lists = current_lists(svc, state.mine_set())
+        body = pygame.Rect(8, 46, W - 16, H - 54)
+        if self.page == "rtl":
+            self._rtl(surf, svc, body, offset, labels, lights["rtl"])
+        elif self.page == "wifi":
+            self._wifi(surf, svc, body, offset, labels, lights["esp"], nets, talk)
+        elif self.page == "ble":
+            self._ble(surf, body, offset, labels, lights["esp"], ble, history)
+        elif self.page == "cc":
+            self._cc(surf, svc, body, lights["cc"])
+        else:
+            self._recordings(surf, svc, body, offset)
         if self.sel:
             self._details(surf, offset, state, history, nets, talk, ble)
         else:
             self.current_view = None
 
+    # -- a list with columns --------------------------------------------------
+    def _table(self, surf, rect, name, cols, rows, offset, empty, sort=None):
+        """cols: (title, width share, sort key or None); rows: (cells [(text, colour)], do, badge or None)."""
+        r = pygame.Rect(rect)
+        total = sum(c[1] for c in cols)
+        xs, x = [], float(r.x)
+        for title, share, key in cols:
+            w = (r.w - 14) * share / total
+            xs.append((int(x), int(w) - 10))
+            on = sort is not None and key == sort
+            text(surf, title + (" v" if on else ""), (int(x), r.y), FG if on else DIM, 12, on, maxw=int(w) - 6)
+            if key:
+                self.hits.append((pygame.Rect(int(x), r.y - 2, int(w), 17).move(offset),
+                                  lambda _p, k=key: setattr(self, "sort", k)))
+            x += w
+        area = pygame.Rect(r.x, r.y + 19, r.w, r.bottom - r.y - 19)
+        if not rows:
+            for i, ln in enumerate(wrap(empty, area.w, 13)):
+                text(surf, ln, (area.x, area.y + 4 + 17 * i), DIM, 13)
+            return
+        fit = max(1, area.h // ROW)
+        top = self.scroll[name] = max(0, min(self.scroll.get(name, 0), len(rows) - fit))
+        mouse = sp.mouse_in(offset, self.scale)
+        for i, (cells, do, badge) in enumerate(rows[top:top + fit]):
+            y = area.y + i * ROW
+            line = pygame.Rect(area.x - 4, y, area.w - 8, ROW)
+            if line.collidepoint(mouse) and not self.sel:
+                pygame.draw.rect(surf, (36, 44, 54), line, border_radius=4)
+            for (cx, cw), (s, col) in zip(xs, cells):
+                text(surf, s, (cx, y + 2), col, 13, maxw=cw)
+            if badge:
+                bx, bw = xs[-1]
+                b = pygame.Rect(bx, y + 2, min(72, bw + 6), ROW - 4)
+                pygame.draw.rect(surf, (20, 70, 80) if badge != "LOOK" else GRID, b, border_radius=4)
+                text(surf, badge, (b.centerx, b.y + 1), CYAN if badge != "LOOK" else DIM, 11, True, center=True)
+            self.hits.append((line.move(offset), lambda _p, d=do: d()))
+        if len(rows) > fit:
+            bar = pygame.Rect(area.right - 7, area.y, 4, fit * ROW)
+            pygame.draw.rect(surf, GRID, bar, border_radius=2)
+            h = max(16, bar.h * fit // len(rows))
+            pygame.draw.rect(surf, DIM, (bar.x, bar.y + (bar.h - h) * top // (len(rows) - fit), 4, h), border_radius=2)
+            self.wheels.append((area.move(offset), lambda n, _p: self.scroll.__setitem__(name, top - 3 * n)))
+
+    # -- RTL-SDR ------------------------------------------------------------------
+    def _rtl(self, surf, svc, body, offset, labels, light):
+        x = body.x
+        sigs = svc.radio.signals()
+        for i, (name, kinds, _z) in enumerate(FILTERS):
+            n = sum(1 for s in sigs if not kinds or s["kind"] in kinds)
+            x = button(surf, self.hits, offset, x, body.y, f"{name} {n}" if n else name,
+                       lambda i=i: self._set_filter(i), active=self.filter == i)
+        kinds = FILTERS[self.filter][1]
+        sigs = [s for s in sigs if not kinds or s["kind"] in kinds]
+        ch = max(190, body.h * 38 // 100)
+        box = pygame.Rect(body.x, body.y + 36, body.w, ch)
+        panel(surf, box)
+        head = 46 if labels else 22
+        plot = pygame.Rect(box.x + 10, box.y + 6 + head, box.w - 20, ch - head - 28)
+        if self.zoom != (FILTERS[self.filter][2] or FULL):
+            button(surf, self.hits, offset, body.right - 100, body.y, "Reset zoom",
+                   lambda: self._set_filter(self.filter), col=(80, 66, 30), w=100)
+        lo, hi = self.zoom
+        ax = sp.Axis(plot.x, plot.w, lo, hi, log=hi / lo > 8)
+        sp.frame(surf, plot, ax, 50)
+        if labels:
+            sp.bands(surf, plot, ax, box.y + 6)
+        else:
+            text(surf, light["line"], (plot.x, box.y + 7), LIGHT[light["state"]], 12)
+        sp.trace(surf, plot, ax, svc.radio.above, 50, coloured=labels)
+        last = -99
+        if labels and hi - lo < 60:                  # room for names on the chart itself
+            for s in sigs:
+                px = ax.px(s["freq_mhz"])
+                if s["name"] and plot.x + 30 < px < plot.right - 30 and px - last > 64:
+                    text(surf, s["name"], (int(px), plot.y + 4), FG, 11, True, center=True, maxw=62)
+                    last = px
+        m = sp.mouse_in(offset, self.scale)
+        s = sp.nearest(sigs, ax, m[0])
+        f = s["freq_mhz"] if s else ax.mhz(m[0])
+        sp.cursor(surf, plot, ax, m, [f"{f:.3f} MHz  " + ((s["name"] or s["what"]) if s else signals.service_at(f).label),
+                                      "click: open   wheel: zoom" if s else "wheel: zoom"])
+        ox = offset[0]
+
+        def pick(pos):
+            s = sp.nearest(sigs, ax, pos[0] - ox)
+            if s:
+                self.open_signal(svc, s)
+        self.hits.append((plot.move(offset), pick))
+        self.wheels.append((plot.move(offset), lambda n, pos: self._zoom(ax, n, pos[0] - ox)))
+
+        now = time.time()
+        if self.sort == "above_floor_db":
+            sigs = sorted(sigs, key=lambda s: -(s["above_floor_db"] or 0))
+        rows = []
+        for s in sigs:
+            word, acol = ACCESS[s["access"]]
+            db, width = s["above_floor_db"], s["width_mhz"]
+            rows.append(([(f"{s['freq_mhz']:.4f}", FG), (s["name"] or "-", CYAN if s["name"] else DIM),
+                          (s["what"], sp.kind_col(s["kind"])),
+                          (f"{width:.1f} MHz" if width >= 1 else f"{width * 1000:.0f} kHz", DIM),
+                          (f"+{db:.0f} dB" if db is not None else "-", GREEN if (db or 0) >= 25 else FG),
+                          (word, acol), (fmt_age(max(0, now - s["seen"])) + " ago", DIM), ("", DIM)],
+                         lambda s=s: self.open_signal(svc, s), ACTION[s["mode"]]))
+        y = box.bottom + 12
+        empty = (f"The RTL-SDR isn't listening ({light['line']}). Its switch is on RF SPECTRUM." if light["state"] != "on"
+                 else "Nothing of this kind heard yet." if svc.radio.sweeps else
+                 "Nothing here yet. The first sweep takes about 35 s.")
+        self._table(surf, (body.x + 8, y, body.w - 8, body.bottom - y), "rtl",
+                    [("Frequency, MHz", 11, "freq_mhz"), ("Name", 22, None), ("What it is", 27, None), ("Width", 8, None),
+                     ("Strength", 8, "above_floor_db"), ("Encrypted?", 15, None), ("Heard", 8, None), ("", 8, None)],
+                    rows, offset, empty, sort=self.sort)
+
+    # -- ESP32 Wi-Fi ----------------------------------------------------------------
+    @staticmethod
+    def _waiting(light):
+        return "Listening: the first list arrives within about 5 s." if light["state"] == "on" else \
+            f"The ESP32 kit isn't listening ({light['line']}). Plug it into USB, and check its switch on RF SPECTRUM."
+
+    def _wifi(self, surf, svc, body, offset, labels, light, nets, talk):
+        ch = max(190, body.h * 36 // 100)
+        busy = {c["channel"]: c["busy_pct"] for c in ((svc.snapshot().get("wifi") or {}).get("channels") or [])}
+        inner = panel(surf, (body.x, body.y, body.w, ch), "2.4 GHz Wi-Fi: each network on its channel",
+                      "click a channel to show only that one")
+        plot = pygame.Rect(inner.x, inner.y, inner.w, inner.h - 30)
+        ax = sp.Axis(plot.x, plot.w, 2399, 2485)
+        sp.frame(surf, plot, ax, 70, marks=False, unit=False)
+        pal = [(70, 205, 130), (90, 170, 245), (235, 180, 60), (180, 130, 240), (235, 110, 120), (80, 210, 220)]
+        for g in sorted(nets, key=lambda g: g["rssi"]):
+            col = MINE_COL if g["mine"] else KIND_COL.get(g["kind"]) or pal[sum(map(ord, g["key"])) % len(pal)]
+            for c in g["channels"]:
+                if c not in sp.CHANNEL_MHZ:
+                    continue
+                sp.hump(surf, plot, ax, sp.CHANNEL_MHZ[c], 20, g["rssi"] + 100, 70, col, fill=False)
+                if labels and g["ssid"] and c == g["channel"] and g["rssi"] > -80:
+                    y = plot.bottom - int((g["rssi"] + 100) / 70 * (plot.h - 4)) - 13
+                    text(surf, g["ssid"], (int(ax.px(sp.CHANNEL_MHZ[c])), max(plot.y, y)), col, 11, center=True, maxw=120)
+        step = ax.px(2405) - ax.px(2400)
+        for c, f in sp.CHANNEL_MHZ.items():
+            x, on, b = int(ax.px(f)), self.channel == c, busy.get(c)
+            text(surf, f"ch {c}", (x, plot.bottom + 2), AMBER if on else FG, 12, on, center=True)
+            text(surf, f"{f}" + (f"  {b:.0f}% busy" if b is not None and step > 70 else ""), (x, plot.bottom + 16), DIM, 10,
+                 center=True)
+            self.hits.append((pygame.Rect(x - step // 2, plot.y, step, plot.h + 30).move(offset),
+                              lambda _p, c=c: setattr(self, "channel", None if self.channel == c else c)))
+        if self.channel:
+            nets = [g for g in nets if self.channel in g["channels"]]
+            talk = [t for t in talk if t["channel"] == self.channel]
+        y = body.y + ch + 10
+        lw = body.w * 64 // 100
+        only = f" on channel {self.channel}  (click the channel again for all)" if self.channel else ""
+        text(surf, f"Networks{only}", (body.x + 8, y), FG, 14, True)
+        rows = [([(", ".join(map(str, g["channels"])), FG), (str(sp.CHANNEL_MHZ.get(g["channel"], "")), DIM),
+                  (g["ssid"] or "(hidden)", MINE_COL if g["mine"] else KIND_COL.get(g["kind"], FG)),
+                  (f"{g['rssi']} dBm", _sig_col(g["rssi"])),
+                  ("encrypted (WPA)" if g["secured"] else "NOT encrypted", DIM if g["secured"] else AMBER),
+                  (g["bssids"][0] + (f"  +{g['aps'] - 1}" if g["aps"] > 1 else ""), DIM), (g["vendor"] or g["what"], DIM)],
+                 lambda g=g: setattr(self, "sel", ("wifi", g["key"])), None) for g in nets]
+        self._table(surf, (body.x + 8, y + 22, lw - 16, body.bottom - y - 22), "wifi",
+                    [("Channel", 8, None), ("MHz", 7, None), ("Name", 22, None), ("Signal", 10, None),
+                     ("Security", 16, None), ("Address", 22, None), ("Maker", 15, None)], rows, offset, self._waiting(light))
+        x = body.x + lw + 8
+        text(surf, "Who is using the airtime", (x, y), FG, 14, True)
+        if "download" in svc.vendor_status or "fail" in svc.vendor_status:
+            if "downloading" in svc.vendor_status:
+                text(surf, "getting maker names...", (body.right, y + 1), DIM, 12, right=True)
+            else:
+                button(surf, self.hits, offset, body.right - 164, y - 7, "Download maker names", svc.download_vendors,
+                       w=164)
+        rows = [([(f"{t['busy_pct']:.1f}%", RED if t["busy_pct"] >= 20 else AMBER if t["busy_pct"] >= 5 else GREEN),
+                  (f"ch {t['channel']}", DIM), (t["network"] or t["vendor"] or "unknown", MINE_COL if t["mine"] else FG),
+                  (t["mac"], DIM)], lambda t=t: setattr(self, "sel", ("talker", t["key"])), None) for t in talk]
+        self._table(surf, (x, y + 22, body.right - x, body.bottom - y - 22), "talk",
+                    [("Airtime", 15, None), ("", 11, None), ("Device", 34, None), ("Address", 36, None)], rows, offset,
+                    "Listening..." if light["state"] == "on" else "")
+
+    # -- ESP32 Bluetooth ---------------------------------------------------------------
+    def _ble(self, surf, body, offset, labels, light, ble, history):
+        ch = max(170, body.h * 30 // 100)
+        inner = panel(surf, (body.x, body.y, body.w, ch), "Bluetooth: every device by how strong it is",
+                      "they announce themselves on 2402, 2426 and 2480 MHz")
+        plot = pygame.Rect(inner.x, inner.y, inner.w, inner.h - 18)
+        ax = sp.Axis(plot.x, plot.w, -100, -30)
+        sp.frame(surf, plot, ax, 70, marks=False, unit=False)
+        for v in range(-100, -29, 10):
+            text(surf, f"{v} dBm" + (" (far)" if v == -100 else " (near)" if v == -30 else ""),
+                 (min(plot.right - 42, max(plot.x + 42, int(ax.px(v)))), plot.bottom + 3), DIM, 11, center=True)
+        stack: dict[int, int] = {}
+        for d in sorted(ble, key=lambda d: d["kind"] not in ("drone", "tracker")):
+            x = int(ax.px(max(-99, min(-31, d["rssi"])))) // 12 * 12
+            k = stack[x] = stack.get(x, 0) + 1
+            if k * 9 < plot.h - 4:
+                col = MINE_COL if d["mine"] else KIND_COL.get(d["kind"], sp.SENSOR_COL["ble"])
+                pygame.draw.circle(surf, col, (x + 6, plot.bottom - k * 9 + 3), 4)
+        if labels:
+            lx = plot.x + 8
+            for c, n in ((CYAN, "drone"), (AMBER, "tracker"), (sp.SENSOR_COL["ble"], "phones, PCs, wearables...")):
+                lx = sp.bar_label(surf, lx, plot.y + 2, c, n)
+        y = body.y + ch + 12
+        rows = []
+        for d in ble:
+            here, mine = history.present_for(d["key"]), d["mine"]
+            rows.append(([(f"{d['rssi']} dBm", MINE_COL if mine else _sig_col(d["rssi"])),
+                          (d.get("name") or "-", FG if d.get("name") else DIM),
+                          (d["what"], MINE_COL if mine else KIND_COL.get(d["kind"], FG)), (d["maker"] or "-", DIM),
+                          (d["mac"], DIM), (fmt_age(here) if here else "-", DIM)],
+                         lambda d=d: setattr(self, "sel", ("ble", d["key"])), None))
+        self._table(surf, (body.x + 8, y, body.w - 8, body.bottom - y), "ble",
+                    [("Signal", 9, None), ("Name", 20, None), ("What it is", 34, None), ("Maker", 16, None),
+                     ("Address", 16, None), ("Here for", 8, None)], rows, offset, self._waiting(light))
+
+    # -- CC2500 ----------------------------------------------------------------------------
+    @staticmethod
+    def _cc(surf, svc, body, light):
+        snap = svc.snapshot()
+        inner = panel(surf, body, "Raw 2.4 GHz spectrum (CC2500)", light["line"])
+        if light["state"] != "on" or not snap.get("sweeps"):
+            msg = ("The CC2500 is a small radio that wires onto the ESP32. It shows everything in 2.4 GHz, including "
+                   "things that aren't Wi-Fi or Bluetooth: analog video, cordless gear, microwave ovens. ")
+            msg += "It isn't fitted yet: the part and its wiring are in rf_survey/PARTS.md." \
+                if light["state"] == "absent" else light["line"]
+            for i, ln in enumerate(wrap(msg, min(inner.w, 640), 14)):
+                text(surf, ln, (inner.x, inner.y + 10 + 20 * i), DIM, 14)
+            return
+        plot = pygame.Rect(inner.x, inner.y, inner.w, inner.h - 22)
+        ax = sp.Axis(plot.x, plot.w, snap["start_mhz"], snap["start_mhz"] + len(snap["max_dbm"]))
+        sp.frame(surf, plot, ax, 80, unit=False)
+        for vals, col in ((snap["max_dbm"], sp.SENSOR_COL["cc"]), (snap["avg_dbm"], BLUE)):
+            pts = [(ax.px(snap["start_mhz"] + i), plot.bottom - 1 - max(0, min(80, v + 110)) / 80 * (plot.h - 1))
+                   for i, v in enumerate(vals) if v is not None]
+            if len(pts) > 1:
+                pygame.draw.lines(surf, col, False, pts, 2)
+
+    # -- recordings ---------------------------------------------------------------------------
+    def _recordings(self, surf, svc, body, offset):
+        if time.monotonic() - self._recs_t > 2:
+            self._recs, self._recs_t = recordings(), time.monotonic()
+        text(surf, "Saved captures: open one and tune to any signal inside it", (body.x + 8, body.y + 8), FG, 15, True)
+        button(surf, self.hits, offset, body.right - 110, body.y, "Show files", open_folder, w=110)
+
+        def go(rec):
+            self.viewing = True
+            self.viewer.open_recording(svc.radio, rec)
+        rows = [([(r["started"], FG), (f"{r['freq_mhz']:.3f}", FG), (r.get("label") or "-", CYAN),
+                  (f"{r['seconds']:.0f} s", DIM), (f"{r['size'] / 1e6:.0f} MB", DIM),
+                  ("yes (WAV)" if r["wav"] else "-", DIM), ("", DIM)], lambda r=r: go(r), "OPEN") for r in self._recs]
+        self._table(surf, (body.x + 8, body.y + 42, body.w - 8, body.h - 42), "rec",
+                    [("Recorded", 20, None), ("MHz", 12, None), ("What", 34, None), ("Length", 9, None), ("Size", 10, None),
+                     ("Sound file", 12, None), ("", 8, None)], rows, offset,
+                    "Nothing recorded yet. Open a signal on the RTL-SDR page and press Record 30 s or Record 60 s.")
+
     def _details(self, surf, offset, state, history, nets, talk, ble):
         kind, key = self.sel
-        if kind == "peak":
-            item = self.peaks.get(key)
-        else:
-            src = dict(zip(("wifi", "talker", "ble"), self.all_lists))[kind]
-            item = next((r for r in src if r["key"] == key), None)
+        src = dict(zip(("wifi", "talker", "ble"), self.all_lists))[kind]
+        item = next((r for r in src if r["key"] == key), None)
         W, H = surf.get_size()
         bw, bh = min(680, W - 80), min(500, H - 40)
         box = pygame.Rect((W - bw) // 2, (H - bh) // 2, bw, bh)
@@ -273,9 +475,7 @@ class IdentifyView:
         x, y = box.x + 18, box.y + 14
         series = history.device_series(key)
         now = time.time()
-        if kind == "peak":
-            title = f"Signal at {item['freq_mhz']:.2f} MHz" if item else "Signal"
-        elif kind == "wifi":
+        if kind == "wifi":
             title = (item["ssid"] or "(hidden network)") if item else key[5:]
         elif kind == "talker":
             title = (f"network \"{item['network']}\"" if item and item["network"] else
@@ -292,14 +492,9 @@ class IdentifyView:
             lines += [("what it is", item["what"]),
                       ("maker", item["vendor"] or "unknown"),
                       ("security", "secured (WPA)" if item["secured"] else "OPEN - no password"),
-                      ("channels", ", ".join(str(c) for c in item["channels"])),
+                      ("channels", ", ".join(f"{c} ({sp.CHANNEL_MHZ.get(c, '?')} MHz)" for c in item["channels"][:5])),
                       ("access points", f"{item['aps']}: " + "  ".join(item["bssids"][:4]) +
                        (" ..." if item["aps"] > 4 else ""))]
-        elif kind == "peak":
-            lines += [("probably", identify_peak(item["freq_mhz"], item.get("width_mhz", 0))),
-                      ("strength", f"{item['above_floor_db']:.0f} dB above the noise floor"),
-                      ("width", f"{item.get('width_mhz', 0):.1f} MHz"),
-                      ("band", item.get("band") or "-")]
         elif kind == "talker":
             lines += [("address", item["mac"]), ("maker", item["vendor"] or "unknown"),
                       ("channel", f"{item['channel']}, {item['busy_pct']:.1f}% of its airtime"),
@@ -317,26 +512,33 @@ class IdentifyView:
             text(surf, lab, (x, y), DIM, 13)
             text(surf, val, (x + 120, y), FG, 13, maxw=bw - 150)
             y += 18
-        # can I view it?
-        v = view_of(kind, item)
+        # encrypted or not, and why
+        v = {"wifi": viewable.for_network, "ble": viewable.for_ble, "talker": viewable.for_talker}[kind](item) if item \
+            else viewable.View(False, "")
         self.current_view = v
+        if item is not None and item.get("kind") == "drone":
+            word, vcol, why = ("OPEN" if v.can else "PRIVATE"), (GREEN if v.can else AMBER), v.how
+        elif kind == "ble":
+            word, vcol, why = "ANNOUNCEMENT OPEN, CONNECTION ENCRYPTED", AMBER, signals.BLE_WHY
+        elif kind == "talker":
+            word, vcol, why = "USUALLY ENCRYPTED", AMBER, v.how or signals.WIFI_WHY[True]
+        else:
+            sec = item["secured"] if item else True
+            word, vcol, why = ("ENCRYPTED" if sec else "NOT ENCRYPTED"), (RED if sec else AMBER), signals.WIFI_WHY[sec]
         y += 6
-        lines_v = _wrap_lines(v.how, bw - 170, 13)
-        vr = pygame.Rect(x - 6, y - 4, bw - 24, max(40, len(lines_v) * 17 + 10))
-        pygame.draw.rect(surf, (20, 44, 50) if v.can else (40, 34, 30), vr, border_radius=6)
-        text(surf, "can I view it?", (x, y), CYAN if v.can else DIM, 13, True)
-        text(surf, "YES" if v.can else "NO", (x, y + 17), GREEN if v.can else AMBER, 14, True)
+        lines_v = wrap(why, bw - 60, 12)
+        vr = pygame.Rect(x - 6, y - 4, bw - 24, 28 + len(lines_v) * 15)
+        pygame.draw.rect(surf, (30, 35, 41), vr, border_radius=6)
+        pygame.draw.rect(surf, vcol, (vr.x, vr.y + 6, 3, vr.h - 12))
+        text(surf, word, (x + 6, y + 2), vcol, 13, True)
         for i, ln in enumerate(lines_v):
-            text(surf, ln, (x + 130, y + i * 17), FG, 13)
+            text(surf, ln, (x + 6, y + 20 + i * 15), FG, 12)
         y = vr.bottom + 4
         # signal over the last 10 minutes
         chart = pygame.Rect(x, y + 8, bw - 36, max(40, box.bottom - y - 64))
         pygame.draw.rect(surf, BG, chart, border_radius=6)
         text(surf, "signal, last 10 min (higher = closer / stronger)", (chart.x + 8, chart.y + 4), DIM, 11)
-        if kind == "peak":
-            text(surf, "(the RTL-SDR sweep doesn't keep per-signal history)", (chart.centerx, chart.centery), DIM,
-                 12, center=True)
-        elif len(series) >= 2:
+        if len(series) >= 2:
             t0 = now - 600
             pts = [None] * 300
             for t, r in series:
@@ -353,98 +555,7 @@ class IdentifyView:
         if v.action:
             self.view_btn.label = v.label
             bx = self.view_btn.draw(surf, (bx, by), offset, active=True) + 10
-        if kind != "peak":
-            self.mine_btn.label = "Not mine" if state.is_mine(key) else "Mark as mine"
-            bx = self.mine_btn.draw(surf, (bx, by), offset, active=state.is_mine(key)) + 10
+        self.mine_btn.label = "Not mine" if state.is_mine(key) else "Mark as mine"
+        bx = self.mine_btn.draw(surf, (bx, by), offset, active=state.is_mine(key)) + 10
         self.close_btn.draw(surf, (bx, by), offset)
         text(surf, "Esc or click outside to close", (box.right - 18, by + 7), DIM, 12, right=True)
-
-
-def _empty(surf, inner, y, svc, what):
-    if not svc.scanner_live:
-        msg = ["No ESP32 scanner: plug it in (USB).", f"It lists the {what} here."]
-    elif (svc.snapshot().get("fw") or "0") < "2.3":
-        msg = [f"The ESP32 needs firmware 2.3 to list {what}.",
-               "Upload rf_survey/firmware/esp32_scanner with the Arduino IDE."]
-    else:
-        msg = ["Listening... the first list arrives within ~5 s."]
-    for ln in msg:
-        text(surf, ln, (inner.x, y), AMBER if "No ESP32" in ln or "needs" in ln else DIM, 13, maxw=inner.w)
-        y += ROW
-
-
-def _badge(surf, label, right_top):
-    """A small cyan tag like 'VIEW VIDEO', right-aligned at right_top; returns its width + gap."""
-    from .ui import font
-    f = font(11, True)
-    w = f.size(label)[0] + 10
-    r = pygame.Rect(right_top[0] - w, right_top[1] + 1, w, 14)
-    pygame.draw.rect(surf, (20, 70, 80), r, border_radius=4)
-    text(surf, label, (r.x + 5, r.y + 1), CYAN, 11, True)
-    return w + 8
-
-
-def _draw_ism(surf, inner, svc):
-    """Draws the 433/915 panel; returns [(rect, peak)] for RTL-SDR peak rows (clickable)."""
-    hits = []
-    y = inner.y
-    devs = svc.ism.devices()
-    if devs:
-        for d in devs:
-            if y + 30 > inner.bottom:
-                break
-            freq = f"{d['freq_mhz']:.2f} MHz  " if d.get("freq_mhz") else ""
-            text(surf, f"{d['model']}  id {d['id']}", (inner.x, y), CYAN, 13, maxw=inner.w - 150)
-            text(surf, f"{freq}{fmt_age(d['age_s'])} ago  x{d['count']}", (inner.right, y), DIM, 12, right=True)
-            text(surf, describe(d["readings"]), (inner.x + 12, y + 15), FG, 12, maxw=inner.w - 12)
-            y += 32
-        return hits
-    if svc.ism.running:
-        text(surf, "Listening... sensors usually report every 30-60 s.", (inner.x, y), DIM, 13)
-        return hits
-    if "stopped" in svc.ism.status:
-        for ln in _wrap_lines(svc.ism.status.split(": ", 1)[-1], inner.w, 13):
-            text(surf, ln, (inner.x, y), AMBER, 13)
-            y += ROW
-        y += 8
-    sdr = svc.sdr_snapshot()
-    if sdr and sdr.get("peaks"):
-        text(surf, "RTL-SDR signals - click one: what it is, and whether you can view it", (inner.x, y), DIM, 12)
-        y += ROW
-        for p in sdr["peaks"]:
-            if y + ROW > inner.bottom:
-                break
-            col = RED if p["above_floor_db"] >= 30 else AMBER
-            text(surf, f"{p['freq_mhz']:8.2f} MHz +{p['above_floor_db']:.0f} dB", (inner.x, y), col, 13)
-            badge = viewable.for_peak(p["freq_mhz"], p.get("width_mhz", 0)).badge
-            bw_ = _badge(surf, badge, (inner.right, y)) if badge else 0
-            text(surf, identify_peak(p["freq_mhz"], p.get("width_mhz", 0)), (inner.x + 176, y), FG, 13,
-                 maxw=inner.w - 176 - bw_)
-            hits.append((pygame.Rect(inner.x, y, inner.w, ROW), p))
-            y += ROW
-        return hits
-    for line in ("Press \"Decode 433/915 sensors\" to name weather stations, tire sensors,",
-                 "door/motion sensors, remotes and meters (needs the RTL-SDR plugged in).",
-                 "",
-                 "Or start the RTL-SDR sweep on the RF tab: its strongest signals are",
-                 "listed here with what they probably are."):
-        if y + ROW > inner.bottom:
-            break
-        text(surf, line, (inner.x, y), DIM, 13, maxw=inner.w)
-        y += ROW
-    return hits
-
-
-def _wrap_lines(msg, width, size):
-    from .ui import font
-    f, out, cur = font(size), [], ""
-    for w in msg.split():
-        t = (cur + " " + w).strip()
-        if f.size(t)[0] > width and cur:
-            out.append(cur)
-            cur = w
-        else:
-            cur = t
-    if cur:
-        out.append(cur)
-    return out

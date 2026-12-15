@@ -1,24 +1,21 @@
-"""UAS Ground Station - one window for the whole fleet.
+"""UAS Ground Station - one window for the sensors now, and the aircraft later.
 
 Run from the repo root:   python -m station
                           python -m station --tab rf
-Modules (click them), in the order you'd use them:
-  RF SPECTRUM  what's on the air: Wi-Fi/Bluetooth/2.4 GHz (ESP32) and 24 MHz-1.77 GHz
-               (RTL-SDR). Click a channel or signal to identify it.
-  RF IDENTIFY  what each signal is, and whether you can view it (VIEW button):
-               Wi-Fi networks, airtime users, Bluetooth devices, 433/915 sensors, RTL-SDR signals
-  DETECT       Remote ID drones, ADS-B aircraft and your own aircraft on one map
-  FLY          fly the aircraft picked in its list: gauges, its video, attitude, compass
-  VIDEO        every video feed (click one in the list), record, snapshot
+Modules:
+  RF SPECTRUM  the overview: a light and a switch for each sensor, one chart of everything on the air,
+               and how much of each kind is around. Listening starts by itself.
+  RF IDENTIFY  a page per sensor: its chart and a list of names, exact frequencies and addresses.
+               Click a signal to hear, read or look at it live, see whether it's encrypted, and record it.
+  DETECT       Remote ID drones and ADS-B aircraft on one map
+  FLY, VIDEO   (right side) for when an aircraft is built: flying, and its video feeds
 
-Flying keys work on every tab (Backspace always disarms). On the VIDEO tab,
-Tab / 1-9 / G / R / P / F / H drive the video instead of the aircraft.
+Flying keys work only on FLY (Backspace disarms everywhere). On VIDEO, Tab / 1-9 / G / R / P / F / H
+drive the video. On the charts the mouse wheel zooms, and in lists it scrolls.
 
-The strip at the bottom shows what's connected on every tab. Alerts (drones,
-trackers that stay close, busy channels) pop up at the top with a sound.
-Ctrl+M mutes, Ctrl+= / Ctrl+- change the text size. The tab, video layout,
-map range, window size and devices marked as yours are remembered
-(station/config/ui_state.yaml).
+The strip at the bottom shows the sensors on every module. Alerts (drones, trackers that stay close,
+busy channels) pop up at the top with a sound. Ctrl+M mutes them, Ctrl+= / Ctrl+- change the text size.
+The module, labels, window size and devices marked as yours are remembered (station/config/ui_state.yaml).
 """
 
 from __future__ import annotations
@@ -39,7 +36,6 @@ from cockpit.backends import make_backend, serial_port_of
 from cockpit.backends.base import OfflineBackend
 from cockpit.sticks import Sticks
 from receiver.feeds import load_feeds
-from receiver.sources import decoder_name
 from receiver import view
 from receiver.__main__ import Manager, REC_DIR, SNAP_DIR
 
@@ -49,7 +45,7 @@ from .detect import draw_detect, RANGES
 from .history import History
 from .identify_tab import IdentifyView, current_lists, heard_now
 from .fly import draw_fly
-from .rf import RfService, draw_rf
+from .rf import LIGHT, RfService, draw_overview
 from .state import UiState, SCALES
 from .ui import BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, PANEL, text, Button, dot, fmt_age
 
@@ -139,13 +135,9 @@ class Station:
             if ad.get("enabled", True) else None
 
         self.buttons = {
-            "sdr_start": Button("Start RTL-SDR sweep", "sdr_start"),
-            "sdr_stop": Button("Stop RTL-SDR", "sdr_stop"),
-            "rf_reset": Button("Reset", "rf_reset"),
+            "labels": Button("Labels: on", "labels"),
+            "rf_reset": Button("Clear", "rf_reset"),
             "survey": Button("Full survey + report", "survey"),
-            "vendors": Button("Download vendor names", "vendors"),
-            "ism_start": Button("Decode 433/915 sensors", "ism_start"),
-            "ism_stop": Button("Stop 433/915 decoder", "ism_stop"),
             "home_own": Button("Home = my aircraft", "home_own"),
             "range": Button("Range", "range"),
         }
@@ -153,7 +145,6 @@ class Station:
         self.tab_rects = {}
         self.quit_armed_at = 0.0
         self.fullscreen = False
-        self.flash(f"aircraft: {self.model.name}   video decoder: {decoder_name()}")
 
     # -- helpers ---------------------------------------------------------
     def flash(self, msg, secs=3.0):
@@ -166,7 +157,8 @@ class Station:
             return be
         except Exception as e:
             reason = str(e).splitlines()[0][:120] if str(e) else type(e).__name__
-            self.flash(f"{model.name}: couldn't connect ({reason})", 8)
+            if getattr(self, "tab", None) == "fly":
+                self.flash(f"{model.name}: couldn't connect ({reason})", 8)
             try:
                 be.close()
             except Exception:
@@ -301,28 +293,21 @@ class Station:
                 return
         for r, target in self.hits:
             if r.collidepoint(pos):
-                self.click_target(target)
+                if target[0] == "chart":
+                    target = target[1](pos[0])
+                if target:
+                    self.click_target(target)
                 return
-        on_tab = {"rf": ("sdr_stop" if self.rf and self.rf.sdr is not None else "sdr_start", "rf_reset", "survey"),
-                  "identify": ("vendors", "ism_stop" if self.rf and self.rf.ism.running else "ism_start"),
+        on_tab = {"rf": ("labels", "rf_reset", "survey"),
                   "detect": ("home_own", "range")}.get(self.tab, ())
         for name in on_tab:
             b = self.buttons[name]
             if not b.clicked(pos):
                 continue
-            if name == "sdr_start" and self.rf:
-                self.rf.start_sdr()
-            elif name == "sdr_stop" and self.rf:
-                self.rf.stop_sdr()
+            if name == "labels":
+                self.state["labels"] = not self.state["labels"]
             elif name == "rf_reset" and self.rf:
                 self.rf.reset()
-            elif name == "vendors" and self.rf:
-                self.rf.download_vendors()
-            elif name == "ism_start" and self.rf:
-                self.rf.start_ism()
-                self.flash(self.rf.ism.status, 6)
-            elif name == "ism_stop" and self.rf:
-                self.rf.stop_ism()
             elif name == "survey" and self.rf:
                 self.flash(self.rf.open_full_survey(), 6)
             elif name == "home_own":
@@ -340,17 +325,21 @@ class Station:
 
     def click_target(self, target):
         kind, val = target
-        if kind == "channel":
-            self.idv.channel = val
-            self.idv.sel = None
-            self.set_tab("identify")
-        elif kind == "ble":
-            self.idv.channel = None
-            self.idv.open(("ble", val))
-            self.set_tab("identify")
-        elif kind == "peak":
-            self.idv.open(("peak", f"peak:{val['freq_mhz']:.2f}"), val)
-            self.set_tab("identify")
+        if kind == "sensor":
+            self.flash(self.rf.toggle(val))
+        elif kind == "signal":
+            self.idv.open_signal(self.rf, val)
+            self.set_tab("identify", keep=True)
+        elif kind == "page":
+            page, what = val
+            if page == "drones":
+                self.set_tab("detect")
+            else:
+                self.idv.show(page, what)
+                self.set_tab("identify", keep=True)
+        elif kind == "channel":
+            self.idv.show("wifi", channel=val)
+            self.set_tab("identify", keep=True)
         elif kind == "model":
             if self.eng.armed:
                 self.flash("disarm first (Backspace) to change aircraft", 4)
@@ -372,19 +361,17 @@ class Station:
             self.flash(f"showing {feed.name if feed else val}" + (f" - {why}" if why else ""), 8)
         elif kind == "detect":
             self.set_tab("detect")
-        elif kind == "ism" and self.rf:
-            self.rf.start_ism()
-            self.idv.sel = None
-            self.set_tab("identify")
-            self.flash(self.rf.ism.status, 6)
         elif kind == "identify":
             self.idv.channel = None
             self.idv.open(val)
-            self.set_tab("identify")
+            self.set_tab("identify", keep=True)
         elif kind == "channel":
             self.click_target(("channel", val))
 
-    def set_tab(self, t):
+    def set_tab(self, t, keep=False):
+        """Leaving the live viewer (or clicking RF IDENTIFY again) puts the radio back to hearing everything."""
+        if not keep:
+            self.idv.leave()
         self.tab = t
         self.held.clear()
         self.state["tab"] = t
@@ -397,8 +384,10 @@ class Station:
             self.toggle_sound()
         elif name == "scale":
             self.change_scale(+1, wrap=True)
-        elif name in ("esp32", "rtl", "adsb"):
-            self.set_tab("rf" if name != "adsb" else "detect")
+        elif name in ("esp", "rtl", "cc"):
+            self.set_tab("rf")
+        elif name == "adsb":
+            self.set_tab("detect")
         elif name == "video":
             self.set_tab("video")
 
@@ -425,6 +414,10 @@ class Station:
             self.state["window"] = list(size)
         elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
             self.click((int(ev.pos[0] / self.eff_scale), int(ev.pos[1] / self.eff_scale)))
+        elif ev.type == pygame.MOUSEWHEEL:
+            if self.tab == "identify" and not self.show_alerts:
+                m = pygame.mouse.get_pos()
+                self.idv.wheel(ev.y, (int(m[0] / self.eff_scale), int(m[1] / self.eff_scale)))
         elif ev.type == pygame.KEYDOWN:
             if ev.mod & pygame.KMOD_CTRL:
                 if ev.key == pygame.K_m:
@@ -452,6 +445,8 @@ class Station:
             if self.tab == "video" and ev.key in VIDEO_KEYS:
                 self.video_key(ev)
                 return True
+            if self.tab != "fly":                        # the other modules never fly anything
+                return True
             if action and action != "quit" and not self.do_action(action):
                 self.held.add(action)                    # momentary / throttle keys
         elif ev.type == pygame.KEYUP:
@@ -461,7 +456,8 @@ class Station:
         else:
             msg = self.sticks.handle_event(ev)
             if msg and msg.startswith("action:"):
-                self.do_action(msg[7:])
+                if self.tab == "fly" or msg == "action:disarm":
+                    self.do_action(msg[7:])
             elif msg:
                 self.flash(msg, 5)
         return True
@@ -469,7 +465,7 @@ class Station:
     # -- frame -----------------------------------------------------------
     def fly_step(self, dt):
         sw = self.sticks.arm_switch()
-        if sw:
+        if sw and (self.tab == "fly" or sw == "disarm"):
             self.do_action(sw)
         self.eng.update(dt, self.held, self.sticks.read())
         ok = self.backend.send(self.eng.channels_us(), self.eng.armed)
@@ -481,9 +477,8 @@ class Station:
             nets, talk, ble = current_lists(self.rf, self.state.mine_set())
             snap = self.rf.snapshot()
             self.history.sample(snap, heard_now(nets, talk, ble))
-            sdr = self.rf.sdr_snapshot()
             self.alerts.check(self.rf.tracker.drones(), nets, ble, snap, self.history, self.state.mine_set(),
-                              peaks=(sdr or {}).get("peaks") or [])
+                              peaks=self.rf.radio.signals())
         self.state["grid"] = self.grid
         self.state["video_index"] = self.vidx
         self.state["overlay"] = self.overlay
@@ -504,44 +499,36 @@ class Station:
         W = screen.get_width()
         pygame.draw.rect(screen, PANEL, (0, 0, W, BAR_H))
         pygame.draw.line(screen, GRID, (0, BAR_H - 1), (W, BAR_H - 1))
-        x = 8
         self.tab_rects = {}
-        for i, t in enumerate(TABS):
-            label = f"{TAB_LABELS[t]}"
-            w = 150
-            r = pygame.Rect(x, 5, w, BAR_H - 10)
+
+        def tab(t, r):
             sel = t == self.tab
             pygame.draw.rect(screen, BLUE if sel else BG, r, border_radius=6)
-            text(screen, label, (r.centerx, r.y + 6), FG if sel else DIM, 15, True, center=True)
+            text(screen, TAB_LABELS[t], (r.centerx, r.y + 6), FG if sel else DIM, 15, True, center=True)
             self.tab_rects[t] = r
-            x += w + 6
-        armed = self.eng.armed
-        tag = "ARMED" if armed else "disarmed"
-        # armed state stays visible on every module: the flying keys work everywhere
-        text(screen, tag, (W - 10, 9), RED if armed else DIM, 17, True, right=True)
+        for i, t in enumerate(TABS[:3]):
+            tab(t, pygame.Rect(8 + i * 156, 5, 150, BAR_H - 10))
+        for i, t in enumerate(TABS[:2:-1]):                  # the aircraft modules, on the right
+            tab(t, pygame.Rect(W - 8 - 90 - i * 96, 5, 90, BAR_H - 10))
+        x = self.tab_rects["fly"].x
+        pygame.draw.line(screen, GRID, (x - 10, 8), (x - 10, BAR_H - 9))
+        if self.eng.armed or self.tab == "fly":              # only FLY shows "disarmed"; armed is never hidden
+            text(screen, "ARMED" if self.eng.armed else "disarmed", (x - 22, 9), RED if self.eng.armed else DIM, 17,
+                 True, right=True)
 
     def statuses(self, ok):
         """(name, label, colour) for the strip at the bottom."""
         out = []
-        rf = self.rf
-        if rf is None:
-            out.append(("esp32", "ESP32 off", OFF_COL))
-        else:
-            out.append(("esp32", "ESP32" if rf.scanner_live else "ESP32 not found",
-                        GREEN if rf.scanner_live else AMBER))
-            if rf.ism.running:
-                out.append(("rtl", f"RTL-SDR: 433/915 decoder ({rf.ism.messages})", GREEN))
-            elif (sdr := rf.sdr) is not None:       # the sweep's thread may clear rf.sdr any time
-                live = sdr.last_data_t is not None and time.monotonic() - sdr.last_data_t < 30
-                out.append(("rtl", "RTL-SDR sweep" if live else "RTL-SDR starting", GREEN if live else AMBER))
-            else:
-                bad = "stopped" in rf.ism.status or ("RTL-SDR:" in rf.sdr_status and "off" not in rf.sdr_status)
-                out.append(("rtl", "RTL-SDR not found" if bad else "RTL-SDR off", AMBER if bad else OFF_COL))
-        if self.adsb:
-            st = self.adsb.status
-            con = "connected" in st and "dis" not in st
-            out.append(("adsb", f"ADS-B ({len(self.adsb.aircraft())})" if con else "ADS-B off",
-                        GREEN if con else OFF_COL))
+        if self.rf is not None:
+            for s in self.rf.sensors():
+                if s["id"] != "cc" or s["state"] != "absent":
+                    word = {"on": s["line"], "off": "not listening", "absent": "not plugged in"}[s["state"]]
+                    out.append((s["id"], f"{s['name']}: {word}", LIGHT[s["state"]]))
+            n = len(self.aircraft())
+            if n:
+                out.append(("adsb", f"{n} aircraft", GREEN))
+        if self.tab not in ("fly", "video"):
+            return out
         running = {k: s for k, s in self.mgr.sources.items() if s}
         real = [s for k, s in running.items() if self.feeds[k].source != "test"]   # test patterns aren't video
         live = sum(1 for s in real if s.status == "live")
@@ -564,6 +551,12 @@ class Station:
             bad = any(w in bs for w in ("lost", "no ", "not connected", "error", "refused", "waiting"))
             out.append(("link", "aircraft link", AMBER if bad else GREEN))
         return out
+
+    def aircraft(self):
+        """Manned aircraft from our own RTL-SDR, plus dump1090 if it's running."""
+        own = self.rf.radio.aircraft() if self.rf else []
+        seen = {a["icao"].lower() for a in own}
+        return own + [a for a in (self.adsb.aircraft() if self.adsb else []) if a["icao"].lower() not in seen]
 
     def draw_strip(self, screen, ok):
         W, H = screen.get_size()
@@ -696,21 +689,21 @@ class Station:
                                  self.overlay, "")
         elif self.tab == "rf":
             if self.rf:
-                draw_rf(body, self.rf, self.buttons, off, self.history, self.hits)
+                draw_overview(body, self.rf, self.buttons, off, self.hits, bool(self.state["labels"]), self.eff_scale)
             else:
                 text(body, "RF scanner disabled in station/config/station.yaml", (20, 20), DIM, 15)
         elif self.tab == "identify":
             if self.rf:
-                self.idv.draw(body, self.rf, self.buttons, off, self.state, self.history)
+                self.idv.draw(body, self.rf, off, self.state, self.history, self.eff_scale)
             else:
                 text(body, "RF scanner disabled in station/config/station.yaml", (20, 20), DIM, 15)
         elif self.tab == "detect":
             drones = self.rf.tracker.drones() if self.rf else []
-            aircraft = self.adsb.aircraft() if self.adsb else []
+            aircraft = self.aircraft()
             t = self.backend.read_telemetry()
             own = dict(t, name=self.model.name) if t.get("lat") is not None else None
             draw_detect(body, drones, aircraft, own, self.home,
-                        self.adsb.status if self.adsb else "ADS-B off", self.buttons, off,
+                        f"RTL-SDR: {self.rf.radio.status()}" if self.rf else "RTL-SDR disabled", self.buttons, off,
                         rid_note=f"{self.rf.tracker.messages} msgs" if self.rf else "",
                         esp_ok=bool(self.rf and self.rf.scanner_live))
         self.draw_strip(screen, ok)
@@ -832,9 +825,9 @@ def main(argv=None):
             except Exception as e:
                 errors.record(e, st)
                 win.fill(BG)
-                text(win, "Display error - the details are in logs/station.log. Flying keys still work;",
+                text(win, "Display error - the details are in logs/station.log. Backspace disarms.",
                      (20, 20), RED, 16, True)
-                text(win, "Backspace disarms. Click another module to carry on.", (20, 44), FG, 15)
+                text(win, "Click another module to carry on.", (20, 44), FG, 15)
             pygame.display.flip()
             clock.tick(LOOP_HZ)
             n += 1
