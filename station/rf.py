@@ -5,7 +5,7 @@ RTL-SDR's RadioService. Both start listening by themselves as soon as they're pl
 
 The overview is one page: a light per sensor (green = listening, red = not listening, grey = not plugged
 in) with an on/off switch, one chart of everything on the air from 24 MHz to 2.5 GHz coloured by the sensor
-that heard it, and a count of each kind of signal. Click anything to open it in RF IDENTIFY."""
+that heard it, and a count of each kind of signal. Click anything to open it in RF SCANNER."""
 
 from __future__ import annotations
 import os

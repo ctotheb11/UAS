@@ -68,7 +68,7 @@ class Alerts:
             for d in fresh:
                 self.seen.add(f"trk:{d['mac']}")
             self._add("tracker", "trk:many",
-                      f"{len(fresh)} Bluetooth trackers have stayed close for 10+ min (see RF IDENTIFY)", now)
+                      f"{len(fresh)} Bluetooth trackers have stayed close for 10+ min (see RF SCANNER)", now)
         else:
             for d in fresh:
                 self._once("tracker", f"trk:{d['mac']}",

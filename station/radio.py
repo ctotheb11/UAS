@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from rfsurvey import signals
+from rfsurvey import scan as scanner
 from rfsurvey.pysweep import find_library
 from rfsurvey.radio import REC_DIR, unpack
 
@@ -30,6 +31,7 @@ DOING = {"sweep": "sweeping 24-1766 MHz", "ism433": "listening for 433 MHz senso
          "adsb": "listening for aircraft"}
 KEEP_S = 150.0                   # a signal stays listed this long after it was last above the noise
 AIRCRAFT_S = 90.0
+STOP_S = 5                       # the scanner stays this long on each thing it finds
 WATERFALL_ROWS = 160
 
 
@@ -50,6 +52,7 @@ class RadioService:
         self.adsb_messages = 0
         self.job: dict | None = None           # {"cmd": "listen"/"play", ...} while the viewer is open
         self.live: dict = {}
+        self.scanning: dict = {}               # {"mhz", "mode", "stop": {...} or None} while the scanner runs
         self.wf = deque(maxlen=WATERFALL_ROWS)
         self.contents: list[dict] = []
         self.last_recording = ""
@@ -92,6 +95,9 @@ class RadioService:
             return "turned off"
         if self.problem:
             return self.problem
+        if self.job and self.job["cmd"] == "scan":
+            at = self.scanning.get("mhz")
+            return f"scanning {self.job['name']}" + (f": {at:.3f} MHz" if at else "")
         if self.job:
             return ("playing a recording" if self.job["cmd"] == "play" else
                     f"live on {self.live.get('center' if self.live.get('away') else 'freq', self.job.get('freq', 0)) / 1e6:.3f} MHz")
@@ -200,6 +206,14 @@ class RadioService:
             fine = (z["lo"], z["hi"], unpack(z["db"])) if z else None
             self.live = dict(e, spec=db, ended=False, full=full, fine=fine)     # in one go: it's drawn from another thread
             self.wf.append((full, fine))
+            if e.get("stop") and self.scan_on:
+                self.scanning = dict(mhz=e["stop"]["mhz"], mode=e["mode"], stop=e["stop"])
+                if e["stop"]["first"] and e["mode"] in ("wfm", "nfm", "am"):
+                    self._heard(e["stop"]["mhz"], e["snr"], now)
+        elif k == "scan":
+            self.last_t, self.problem = time.monotonic(), ""
+            if self.scan_on:
+                self.scanning = dict(mhz=e["mhz"], mode=e["mode"], stop=None)
         elif k == "doing":
             self.doing = e["what"]
             self.last_t, self.problem = time.monotonic(), ""
@@ -230,6 +244,16 @@ class RadioService:
             t = e["text"]
             self.problem = ("in use by another program, or it needs the WinUSB driver (Zadig)"
                             if "usb_open" in t else "" if "No supported" in t else t)
+
+    def _heard(self, mhz: float, snr: float, now: float) -> None:
+        """The scanner stopped here: list it."""
+        with self.lock:
+            s = next((s for s in self.sigs if abs(s["freq_mhz"] - mhz) < 0.006), None)
+            if s is None:
+                s = dict(signals.spot(mhz), key=f"sig:{mhz:.3f}", first=now,
+                         width_mhz=0.2 if signals.audio_mode(mhz) == "wfm" else 0.0125)
+                self.sigs = sorted(self.sigs + [s], key=lambda s: s["freq_mhz"])
+            s.update(seen=now, above_floor_db=snr)
 
     def say(self, text, now=None):
         self.note, self.note_t = text, time.time() if now is None else now
@@ -314,9 +338,34 @@ class RadioService:
 
     def _open(self, job):
         self.job = job
-        self.live, self.contents = {}, []
+        self.live, self.contents, self.scanning = {}, [], {}
         self.wf.clear()
         self.send(**job)
+
+    # -- scanner
+    @property
+    def scan_on(self) -> bool:
+        return bool(self.job) and self.job["cmd"] == "scan"
+
+    def scan(self, name: str, kinds=None) -> bool:
+        """Run through a category, stopping on what can be heard or read. False if nothing in it can be."""
+        kinds = sorted(kinds) if kinds else None
+        if not scanner.plan(kinds):
+            if self.scan_on:
+                self.back()
+            return False
+        self._open(dict(cmd="scan", name=name, kinds=kinds, stay=STOP_S))
+        return True
+
+    def hold_scan(self, on: bool) -> None:
+        """Stay on the frequency it stopped at, or carry on."""
+        stop = self.scanning.get("stop")
+        if stop:
+            stop["held"] = on
+            self.send(cmd="hold", on=on, mhz=stop["mhz"], mode=stop["mode"])
+
+    def skip(self) -> None:
+        self.send(cmd="skip")
 
     def listen(self, sig: dict) -> None:
         f = sig["freq_mhz"] * 1e6
@@ -339,7 +388,7 @@ class RadioService:
     def back(self) -> None:
         """Leave the viewer: carry on listening to everything."""
         self.job = None
-        self.live = {}
+        self.live, self.scanning = {}, {}
         if self._offline:
             self._end()
             self._offline = False

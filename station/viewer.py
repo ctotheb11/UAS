@@ -1,5 +1,5 @@
 """One signal, live or from a recording: its spectrum, a waterfall, the sound or decoded data, what it is,
-and whether it's encrypted. Opened from RF IDENTIFY; the sweep carries on when you go back."""
+and whether it's encrypted. Opened from RF SCANNER; the sweep carries on when you go back."""
 
 from __future__ import annotations
 import os

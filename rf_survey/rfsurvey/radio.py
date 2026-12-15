@@ -3,6 +3,7 @@
   auto     sweeps 24-1766 MHz over and over, and in between takes short turns: 433 and 915 MHz
            sensors (rtl_433), FM station names (RDS) and aircraft (ADS-B)
   listen   stays on one frequency: live spectrum, sound, RDS, sensors or aircraft; can record
+  scan     steps through the bands it's given and stops a few seconds on whatever can be heard or read
   play     the same from a recording, so anything inside it can be tuned to afterwards
 
 Receive only. Commands come in on stdin and events go out on stdout, one JSON object per line.
@@ -28,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np                                              # noqa: E402
 
-from rfsurvey import dsp, signals                               # noqa: E402
+from rfsurvey import dsp, scan, signals                               # noqa: E402
 from rfsurvey.pysweep import Dongle, DUMP, KEEP, READ, TOOLS, bin_levels   # noqa: E402
 
 RATE = 2_400_000
@@ -143,7 +144,12 @@ class Live:
     def retune(self, center: float) -> None:
         self.d.lib.rtlsdr_set_center_freq(self.d.dev, int(center))
         self.center = center
-        self.skip, self.part = 2, b""
+        self.skip = 2
+        self.fresh()
+
+    def fresh(self) -> None:
+        """Forget what's waiting: carry on from now."""
+        self.part = b""
         while not self.q.empty():
             try:
                 self.q.get_nowait()
@@ -307,6 +313,7 @@ class Sensors:
 
     def __init__(self, mhz: float, rate: int):
         self.mhz, self.proc, exe = mhz, None, find_rtl_433()
+        self.heard = 0                               # messages decoded
         if not exe:
             emit("note", text="rtl_433 isn't installed, so 433/915 MHz sensors can't be named")
             return
@@ -324,6 +331,7 @@ class Sensors:
         for line in self.proc.stdout:
             line = line.decode("utf-8", "replace").strip()
             if line.startswith("{"):
+                self.heard += 1
                 emit("ism", line=line)
 
     def feed(self, raw: np.ndarray) -> None:
@@ -424,7 +432,7 @@ class Engine:
                 self.speaker.volume = float(c["value"])
             elif c["cmd"] == "stereo":
                 self.stereo = bool(c["on"])
-            elif c["cmd"] in ("auto", "listen", "play"):
+            elif c["cmd"] in ("auto", "listen", "play", "scan"):
                 self.want, self.new = c, True
             elif job is not None:
                 job(c)
@@ -437,6 +445,8 @@ class Engine:
             try:
                 if self.want["cmd"] == "auto":
                     self.auto()
+                elif self.want["cmd"] == "scan":
+                    self.scan(self.want)
                 else:
                     self.listen(self.want)
             except ValueError as exc:                # this job can't be done; the radio is fine
@@ -557,9 +567,164 @@ class Engine:
         for c in group:
             self.named[c] = time.monotonic()
 
-    def aircraft(self, raw) -> None:
+    def aircraft(self, raw) -> int:
+        n = 0
         for msg in dsp.adsb_frames(dsp.to_iq(raw)):
             emit("adsb", a=self.adsb.decode(msg, time.monotonic()))
+            n += 1
+        return n
+
+    # -- scanner ------------------------------------------------------------
+    def scan(self, c: dict) -> None:
+        """Run through the bands over and over. c: kinds (None = all), stay (seconds at each stop).
+        Commands while scanning: skip; hold {on, mhz, mode} stays on a stop until it's let go."""
+        plan = scan.plan(c.get("kinds"))
+        if not plan:
+            raise ValueError("there's nothing in that category this radio can play or read")
+        self.d.gain(self.gain_db)
+        ctl = dict(skip=False, held=False, at=None, go=None)
+        dull: dict[float, tuple[int, float]] = {}        # MHz -> (times it wasn't worth hearing, look again at)
+
+        def job(cmd):
+            if cmd["cmd"] == "skip":
+                ctl.update(skip=True, held=False)
+            elif cmd["cmd"] == "hold":
+                ctl["held"] = bool(cmd["on"])
+                if not ctl["held"]:
+                    ctl["skip"] = True
+                elif cmd.get("mhz") and cmd["mhz"] != ctl["at"]:         # asked for just as it moved on: go back
+                    ctl["go"] = float(cmd["mhz"])
+
+        def go_back():
+            while ctl["go"] and not (self.new or self.quit):
+                f, ctl["go"] = ctl["go"], None
+                if signals.audio_mode(f):
+                    self._stop_at(src, f, signals.audio_mode(f), stay, ctl, job)
+                else:
+                    ctl["held"] = False              # a sensor or aircraft turn can't be gone back to
+        src, stay = None, float(c.get("stay", 5))
+        self.speaker.clear()
+        try:
+            while True:
+                for lo, hi, mode in plan:
+                    if mode in scan.DATA:
+                        if src is not None:
+                            src.close()
+                            src = None
+                        if self._read_data(lo, mode, dict(scan.DATA[mode])[lo], stay, ctl, job):
+                            return
+                        continue
+                    for a, b in scan.windows(lo, hi):
+                        center = (a + b) / 2 * 1e6
+                        if src is None:
+                            src = Live(self.d, center)
+                        else:
+                            src.retune(center)
+                        emit("scan", mhz=round(center / 1e6, 3), mode=mode)
+                        iq = dsp.to_iq(src.read())
+                        now = time.monotonic()
+                        there = [f for f in scan.active(iq, center, RATE, a, b, mode) if now >= dull.get(f, (0, 0))[1]]
+                        more = [iq] + [dsp.to_iq(src.read()) for _ in range(6)] if there else []
+                        for f in there:
+                            if self.changed(job):
+                                return
+                            dem = dsp.Demod(RATE, BLOCK, mode)
+                            x = np.concatenate([dem(q, f * 1e6 - center) for q in more])[dsp.AUDIO_RATE // 10:]
+                            if scan.worth_hearing(scan.measure(x), mode):
+                                dull.pop(f, None)
+                                self._stop_at(src, f, mode, stay, ctl, job)
+                            else:
+                                n = dull.get(f, (0, 0))[0] + 1
+                                dull[f] = (n, now + 60 * min(n, 5))
+                            go_back()
+                        if self.changed(job):
+                            return
+                        go_back()
+                        ctl["skip"] = False
+        finally:
+            if src is not None:
+                src.close()
+            self.speaker.clear()
+
+    def _stop_at(self, src, mhz: float, mode: str, stay: float, ctl: dict, job) -> None:
+        """Play one frequency for a while, or for as long as it's held."""
+        if abs(mhz * 1e6 - src.center) > RATE * USABLE:
+            src.retune(mhz * 1e6 + OFFSET)
+        else:
+            src.fresh()
+        off = mhz * 1e6 - src.center
+        dem = dsp.Demod(RATE, BLOCK, mode)
+        rds = dsp.Rds(240_000, BLOCK // 10) if mode == "wfm" else None
+        ctl.update(at=mhz, skip=False)
+        self.speaker.clear()
+        end, hold, first = time.monotonic() + stay, 8, True
+        while not self.changed(job) and not ctl["skip"] and not ctl["go"]:
+            if not ctl["held"] and time.monotonic() >= end:
+                break
+            iq = dsp.to_iq(src.read())
+            db = dsp.psd(iq - iq.mean(), CELLS)
+            snr = dsp.channel_snr(db, RATE, off, dem.width)
+            dem.stereo = self.stereo
+            audio = dem(iq, off)
+            if audio.ndim == 1:
+                audio = np.stack([audio, audio], 1)
+            if mode != "wfm":                            # quiet between calls instead of hiss
+                hold = 8 if snr >= 9 else max(0, hold - 1)
+                if not hold:
+                    audio = np.zeros_like(audio)
+            self.speaker.push(audio)
+            info = rds.feed(dem.mpx) if rds else None
+            if info:
+                emit("rds", mhz=round(mhz, 1), info=info)
+            self._scan_live(src, mhz, mode, db, end, ctl, first, snr=round(snr, 1), open=mode == "wfm" or hold > 0,
+                            loud=round(float(np.sqrt(np.mean(audio ** 2))), 3), width=dem.width, stereo=dem.blend > 0.3)
+            first = False
+        ctl["at"] = None
+        self.speaker.clear()
+
+    def _scan_live(self, src, mhz, mode, db, end, ctl, first, **kw) -> None:
+        emit("live", **(dict(center=src.center, rate=src.rate, freq=mhz * 1e6, mode=mode, db=pack(db), away=False, zoom=None,
+                             custom=False, rec=None, pos=None, lost=src.lost, snr=None, open=True, loud=0, width=0,
+                             stereo=False, sound="ok" if self.speaker.ready else "none",
+                             stop=dict(mhz=mhz, mode=mode, first=first, held=ctl["held"],
+                                       left=round(max(0.0, end - time.monotonic()), 1))) | kw))
+
+    def _read_data(self, mhz: float, mode: str, wait: float, stay: float, ctl: dict, job) -> bool:
+        """Wait a little for a sensor or an aircraft, and stay if one is heard. True when the scan must end."""
+        rate = ISM_RATE if mode == "ism" else ADSB_RATE
+        emit("scan", mhz=mhz, mode=mode)
+        if mode == "adsb":
+            self.d.gain(49)
+        src = Live(self.d, mhz * 1e6, rate)
+        sensors = Sensors(mhz, rate) if mode == "ism" else None
+        heard, first, end = 0, True, time.monotonic() + wait
+        ctl.update(at=mhz, skip=False)
+        try:
+            while not self.changed(job) and not ctl["skip"] and not ctl["go"]:
+                if not ctl["held"] and time.monotonic() >= end:
+                    break
+                raw = src.read()
+                n = heard
+                if sensors:
+                    sensors.feed(raw)
+                    n = sensors.heard
+                else:
+                    n += self.aircraft(raw)
+                if n and not heard:
+                    end = time.monotonic() + stay
+                heard = n
+                if heard or ctl["held"]:
+                    iq = dsp.to_iq(raw)
+                    self._scan_live(src, mhz, mode, dsp.psd(iq - iq.mean(), CELLS), end, ctl, first)
+                    first = False
+        finally:
+            src.close()
+            if sensors:
+                sensors.close()
+            if mode == "adsb":
+                self.d.gain(self.gain_db)
+            ctl.update(at=None, skip=False)
+        return self.new or self.quit
 
     # -- one frequency, live or from a recording ----------------------------
     def listen(self, c: dict) -> None:

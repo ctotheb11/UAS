@@ -449,6 +449,107 @@ def test_scroll_bars(monkeypatch, tmp_path):
         st.close()
 
 
+def _voice(seconds, rate=dsp.AUDIO_RATE):
+    """Something like speech: a gliding pitch with harmonics, in syllables."""
+    t = np.arange(int(seconds * rate)) / rate
+    ph = 2 * np.pi * np.cumsum(140 + 30 * np.sin(2 * np.pi * 1.3 * t)) / rate
+    x = sum(np.sin(k * ph) / (1 + abs(k - 5)) for k in range(2, 20))
+    return (x * np.clip(np.sin(2 * np.pi * 3 * t), 0, 1) / 4).astype(np.float32)
+
+
+def test_scanner_stops_for_voice_only():
+    from rfsurvey import scan
+    rng = np.random.default_rng(1)
+    n = BLOCK * 7
+    t = np.arange(n) / RATE
+    up = lambda a: np.interp(t, np.arange(len(a)) / dsp.AUDIO_RATE, a)
+    fm = lambda audio, dev, f: 0.1 * np.exp(1j * (2 * np.pi * np.cumsum(audio * dev) / RATE + 2 * np.pi * f * t))
+    symbols = np.repeat(rng.choice([-3, -1, 1, 3], int(0.7 * 4800) + 1), 10)[:int(0.7 * dsp.AUDIO_RATE)] / 3
+    iq = (fm(up(_voice(0.7)), 4000, -600e3) + fm(up(symbols), 1800, -200e3) + fm(np.zeros(n), 0, 250e3)
+          + fm(up(np.sin(2 * np.pi * 1000 * np.arange(int(0.7 * 48000)) / 48000)), 3000, 700e3))
+    iq = (iq + rng.normal(0, 0.02, n) + 1j * rng.normal(0, 0.02, n)).astype(np.complex64)
+    there = scan.active(iq[:BLOCK], 155e6, RATE, 154, 156, "nfm")
+    assert len(there) == 4 and all(min(abs(f - g) for g in (154.4, 154.8, 155.25, 155.7)) < 0.003 for f in there)
+    good = []
+    for f in there:
+        dem = dsp.Demod(RATE, BLOCK, "nfm")
+        x = np.concatenate([dem(iq[k * BLOCK:(k + 1) * BLOCK], f * 1e6 - 155e6) for k in range(7)])[4800:]
+        if scan.worth_hearing(scan.measure(x), "nfm"):
+            good.append(round(f, 1))
+    assert good == [154.4]                                    # not the data, the bare carrier or the steady tone
+
+
+def test_scanner_never_visits_private_bands():
+    from rfsurvey import scan
+    for lo, hi, mode in scan.plan(None):
+        for f in np.linspace(lo, hi - 0.001 if hi > lo else hi, 50):
+            assert signals.may_record(float(f)), f
+    assert scan.plan({"tv"}) == [] and scan.plan({"cell"}) == [] and scan.plan({"paging"}) == []
+    assert all(b - a <= 2.0001 for lo, hi, m in scan.plan(None) if hi > lo for a, b in scan.windows(lo, hi))
+
+
+def test_clicking_a_category_scans_it(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    r, sent = st.rf.radio, []
+    r.send, r.on = lambda **c: sent.append(c), True
+    labels = {}
+    import station.identify_tab as it
+    real = it.button
+
+    def spy(surf, hits, offset, x, y, label, do, **kw):
+        out = real(surf, hits, offset, x, y, label, do, **kw)
+        labels[label] = hits[-1][0].center
+        return out
+    monkeypatch.setattr(it, "button", spy)
+
+    def press(label):
+        labels.clear()
+        st.draw(win, True)
+        st.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=labels[label]))
+        labels.clear()
+        st.draw(win, True)
+
+    def stop(left=4.0, first=True):
+        r.feed(dict(e="live", freq=98.3e6, db=base64.b64encode(bytes(1024)).decode(), rate=RATE, center=98e6, mode="wfm", snr=30,
+                    open=True, loud=0.1, sound="ok", rec=None, width=200e3, custom=False,
+                    stop=dict(mhz=98.3, mode="wfm", first=first, held=False, left=left)))
+    try:
+        assert sm.TAB_LABELS["identify"] == "RF SCANNER"
+        st.set_tab("identify")
+        press("FM radio")
+        assert sent[-1]["cmd"] == "scan" and sent[-1]["kinds"] == ["fm"] and sent[-1]["stay"] == 5
+        r.feed(dict(e="scan", mhz=89.0, mode="wfm"))
+        st.draw(win, True)
+        assert "Stay on this" not in labels and "scanning FM radio" in r.status() or not r.plugged
+        stop()
+        assert any(s["freq_mhz"] == 98.3 for s in r.signals())       # listed
+        press("Stay on this")
+        assert sent[-1] == dict(cmd="hold", on=True, mhz=98.3, mode="wfm") and "Continue scanning" in labels
+        press("Continue scanning")
+        assert sent[-1]["cmd"] == "hold" and not sent[-1]["on"]
+        press("Skip")
+        assert sent[-1]["cmd"] == "skip"
+        press("Stop scanning")
+        assert sent[-1]["cmd"] == "auto" and not r.scan_on
+        press("Scan FM radio")
+        assert r.scan_on
+        stop()
+        press("Open live view")
+        assert sent[-1]["cmd"] == "listen" and sent[-1]["freq"] == 98.3e6 and st.idv.viewing
+        st.idv.leave()
+        labels.clear()
+        st.draw(win, True)
+        n = len(sent)
+        press(next(k for k in labels if k.startswith("Television")))
+        assert len(sent) == n and "ATSC" in st.idv.no_scan           # nothing to hear: says why instead
+        press(next(k for k in labels if k.startswith("All")))
+        assert sent[-1]["kinds"] is None
+        st.set_tab("rf")
+        assert sent[-1]["cmd"] == "auto"                             # leaving the page ends it
+    finally:
+        st.close()
+
+
 def test_every_page_draws_and_opens_signals(monkeypatch, tmp_path):
     sm, st, win, pygame = _station(monkeypatch, tmp_path)
     r, sent = st.rf.radio, []

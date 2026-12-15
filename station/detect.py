@@ -158,7 +158,7 @@ def draw_detect(surf, drones, aircraft, own, home, adsb_status, buttons, offset,
     if not aircraft:
         for i, ln in enumerate(("None heard yet. The RTL-SDR checks 1090 MHz for a few seconds every",
                                 "couple of minutes; an antenna at a window or outside hears many more.",
-                                "To stay on them: RF IDENTIFY, RTL-SDR, Aircraft.")):
+                                "To stay on them: RF SCANNER, RTL-SDR, Aircraft.")):
             text(surf, ln, (inner.x, y + i * 17), DIM, 12, maxw=inner.w)
     text(surf, "flight     alt ft   kt  dist", (inner.x, y), DIM, 12) if aircraft else None
     y += 16

@@ -5,7 +5,7 @@ One window that combines everything in this repo:
 | Module | What it does | Built from |
 |---|---|---|
 | **RF SPECTRUM** | The overview: a light and an on/off switch for each sensor, one chart of everything on the air (24 MHz-2.5 GHz, coloured by the sensor that heard it), and a count of each kind of signal. Click anything to open it | `rf_survey/` + `station/` |
-| **RF IDENTIFY** | A page per sensor with its chart and a list: names, exact frequencies, addresses, strength, encrypted or not. Click a signal to **hear, read or look at it live**, and to record it | `rf_survey/` + `station/` |
+| **RF SCANNER** | A page per sensor with its chart and a list: names, exact frequencies, addresses, strength, encrypted or not. Click a signal to **hear, read or look at it live**, and to record it | `rf_survey/` + `station/` |
 | **DETECT** | Everything flying nearby on one offline map: drones broadcasting Remote ID (ID, position, height, speed, pilot location), manned aircraft from ADS-B, and your own aircraft | `rf_survey/` + `station/` |
 | **FLY** | Fly the aircraft you click in its list: gauges, the aircraft's own video beside it, attitude, compass, telemetry | `cockpit/` |
 | **VIDEO** | Every video feed: click one in the list (or All feeds), record (`R`), snapshot (`P`) | `receiver/` |
@@ -16,7 +16,7 @@ One window that combines everything in this repo:
    Green light = listening, red = not listening, grey = not plugged in. The
    switches stop and restart a sensor.
 2. **RF SPECTRUM** fills in with what's around you (the first sweep takes ~35 s).
-3. Click a signal, or a tile such as *FM radio*, to open **RF IDENTIFY**.
+3. Click a signal, or a tile such as *FM radio*, to open **RF SCANNER**.
 4. Click a signal there to open it **live**: its spectrum, the sound or decoded
    data, what it is, and whether it's encrypted and why. **Start recording**
    saves everything until you press **Stop recording**; go through it later on *Recordings*.
@@ -29,7 +29,7 @@ Double-click **UAS Ground Station** on the desktop (or `UAS Ground Station.bat`
 in the repo). The first run on a new PC sets itself up (needs internet once).
 From a terminal: `python -m station` (`--tab rf` to open on a tab).
 
-Switch modules by clicking them along the top: **RF SPECTRUM, RF IDENTIFY, DETECT** on the
+Switch modules by clicking them along the top: **RF SPECTRUM, RF SCANNER, DETECT** on the
 left, **FLY, VIDEO** on the right.
 
 ### On every tab
@@ -131,7 +131,7 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 - **Full survey + report** opens the graded survey in your browser and hands it the
   sensors; listening resumes when its window closes.
 
-## RF IDENTIFY
+## RF SCANNER
 
 - **RTL-SDR**: filter by kind, zoom the chart with the mouse wheel, click a column
   title to sort. Steady tones at multiples of 49.5 MHz are listed as a probable
@@ -142,6 +142,19 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
   about every 15 minutes.
 - Click a Wi-Fi or Bluetooth row for details and its signal over the last 10 minutes.
   **Mark as mine** greys your own devices out and stops their alerts.
+
+### Scanning
+
+Click a category (*All, FM radio, Aircraft, Two-way / weather...*) and the dongle runs through it from the bottom up, over
+and over. It stops **5 seconds** on anything it can play or decode: voice, music, a sensor, an aircraft.
+Hiss, steady tones, interference and digital data are passed over, and left alone for a few minutes.
+
+- **Stay on this** keeps listening there; **Continue scanning** carries on.
+- **Skip** moves on at once. **Open live view** ends the scan and opens that frequency with its spectrum and recording.
+- **Stop scanning** (or Escape, or leaving the page) goes back to sweeping everything.
+
+Television and cell phones have nothing to play, so they aren't scanned. Two-way radio is only heard if somebody is
+talking in the instant the scanner passes.
 
 ### What can be heard or read
 
@@ -185,7 +198,7 @@ without the dongle.
 - **Remote ID** needs the ESP32 kit with firmware **2.2 or later** (ASTM F3411 / Open
   Drone ID over Wi-Fi beacons and Bluetooth).
 - **ADS-B** aircraft come from the RTL-SDR, which checks 1090 MHz for a few seconds every
-  couple of minutes; open *Aircraft* on RF IDENTIFY to stay on it. If dump1090 / readsb runs
+  couple of minutes; open *Aircraft* on RF SCANNER to stay on it. If dump1090 / readsb runs
   elsewhere, its SBS output (TCP 30003) is merged in.
 - **Home** (the map centre) is set in `station/config/local.yaml`
   (`home: {lat: .., lon: ..}`, kept out of git), or with *Home = my aircraft*

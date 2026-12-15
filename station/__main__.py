@@ -5,7 +5,7 @@ Run from the repo root:   python -m station
 Modules:
   RF SPECTRUM  the overview: a light and a switch for each sensor, one chart of everything on the air,
                and how much of each kind is around. Listening starts by itself.
-  RF IDENTIFY  a page per sensor: its chart and a list of names, exact frequencies and addresses.
+  RF SCANNER  a page per sensor: its chart and a list of names, exact frequencies and addresses.
                Click a signal to hear, read or look at it live, see whether it's encrypted, and record it.
   DETECT       Remote ID drones and ADS-B aircraft on one map
   FLY, VIDEO   (right side) for when an aircraft is built: flying, and its video feeds
@@ -50,7 +50,7 @@ from .state import UiState, SCALES
 from .ui import BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, PANEL, text, Button, dot, fmt_age
 
 TABS = ["rf", "identify", "detect", "fly", "video"]
-TAB_LABELS = {"rf": "RF SPECTRUM", "identify": "RF IDENTIFY", "detect": "DETECT", "fly": "FLY", "video": "VIDEO"}
+TAB_LABELS = {"rf": "RF SPECTRUM", "identify": "RF SCANNER", "detect": "DETECT", "fly": "FLY", "video": "VIDEO"}
 FEED_LIST_W = 250
 BAR_H = 38
 STRIP_H = 24
@@ -371,7 +371,7 @@ class Station:
             self.click_target(("channel", val))
 
     def set_tab(self, t, keep=False):
-        """Leaving the live viewer (or clicking RF IDENTIFY again) puts the radio back to hearing everything."""
+        """Leaving the live viewer (or clicking RF SCANNER again) puts the radio back to hearing everything."""
         if not keep:
             self.idv.leave()
         self.tab = t

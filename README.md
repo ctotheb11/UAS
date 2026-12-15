@@ -3,7 +3,7 @@
 > **Start here: the UAS Ground Station** (`python -m station`, or double-click
 > `UAS Ground Station.bat` on Windows) puts everything below in one window,
 > in five modules: **RF SPECTRUM** (overview: which sensors are listening, and everything on the air) →
-> **RF IDENTIFY** (each sensor's signals by name; open one live to hear or read it, and record it) →
+> **RF SCANNER** (each sensor's signals by name; open one live to hear or read it, and record it) →
 > **DETECT** (Remote ID drones and ADS-B aircraft on one offline map), plus **FLY** and **VIDEO** for the
 > aircraft.
 > See [`docs/ground_station.md`](docs/ground_station.md).

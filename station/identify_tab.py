@@ -1,7 +1,8 @@
-"""RF IDENTIFY: each sensor on its own page, with its chart and a list of what it hears.
+"""RF SCANNER: each sensor on its own page, with its chart and a list of what it hears.
 
   RTL-SDR     every signal from 24 MHz to 1.77 GHz: exact frequency, name, what it is, whether it's open.
-              Click one to hear it, read it or look at it live, and to record it.
+              Click one to hear it, read it or look at it live, and to record it. Click a category to scan it:
+              it stops 5 s on each thing that can be heard or read.
   Wi-Fi       networks and the devices using the airtime, with channels, makers and addresses
   Bluetooth   phones, trackers, headphones... with their addresses
   CC2500      the raw 2.4 GHz spectrum (when fitted)
@@ -35,6 +36,9 @@ FILTERS = [   # name, kinds (None = all), MHz shown on the chart (None = everyth
     ("Two-way / weather", {"twoway", "weather", "marine", "ham", "safety", "mil"}, None),
     ("Cell phones", {"cell"}, (610, 900)), ("Sensors", {"sensor"}, (430, 930)),
     ("Other", {"other", "paging", "gps", "sat", "video", "data"}, None)]
+NO_SCAN = {
+    "Television": "TV is digital, and wider than this radio can capture: it needs an ATSC TV tuner. Click a channel to see its spectrum.",
+    "Cell phones": "Cell phone signals are encrypted and private by law, so there's nothing to hear. Click one to see its spectrum."}
 ACCESS = {"open": ("open", GREEN), "undecoded": ("open, no decoder here", AMBER), "mixed": ("some encrypted", AMBER),
           "encrypted": ("encrypted", RED), "private": ("private by law", RED)}
 ACTION = {"wfm": "LISTEN", "nfm": "LISTEN", "am": "LISTEN", "ism": "DECODE", "adsb": "DECODE", None: "LOOK"}
@@ -78,6 +82,7 @@ class IdentifyView:
         self.viewer = Viewer()
         self.viewing = False
         self.filter = 0
+        self.no_scan = ""                 # why the category just clicked can't be scanned
         self.zoom = FULL
         self.bar = sp.ScrollBar()         # under the RTL-SDR chart
         self.sort = "freq_mhz"
@@ -188,9 +193,10 @@ class IdentifyView:
 
     def leave(self):
         """Close the live viewer; the radio goes back to listening to everything."""
-        if self.viewing and self.svc is not None:
+        if self.svc is not None and (self.viewing or self.svc.radio.scan_on):
             self.svc.radio.back()
         self.viewing = False
+        self.no_scan = ""
         self.viewer.drag = self.viewer.pan = self.viewer.bar.held = None
         if self.dialog:
             self._dialog(None)
@@ -199,10 +205,60 @@ class IdentifyView:
         if self.sel:
             self.sel = None
             return True
-        if self.viewing:
+        if self.viewing or (self.svc is not None and self.svc.radio.scan_on):
             self.leave()
             return True
         return False
+
+    def _scan(self, i):
+        """A category was clicked: show it, and run through it."""
+        self._set_filter(i)
+        name, kinds, _z = FILTERS[i]
+        self.no_scan = "" if self.svc.radio.scan(name, kinds) else NO_SCAN.get(name, "Nothing here can be played or read.")
+
+    def _scan_bar(self, surf, radio, r, offset):
+        """What the scanner is doing, with its buttons."""
+        pygame.draw.rect(surf, PANEL, r, border_radius=8)
+        pygame.draw.rect(surf, BLUE if radio.scan_on else GRID, r, 1, border_radius=8)
+        y, name = r.y + 5, FILTERS[self.filter][0]
+        add = lambda x, label, do, **kw: button(surf, self.hits, offset, x, y, label, do, **kw)
+        if not radio.scan_on:
+            if self.no_scan:
+                text(surf, self.no_scan, (r.x + 12, r.y + 12), AMBER, 12, maxw=r.w - 24)
+                return
+            x = add(r.x + 8, f"Scan {name}" if self.filter else "Scan everything", lambda: self._scan(self.filter), active=True)
+            text(surf, "Stops 5 seconds on each thing you can hear or read, then moves on. Or click a category above.",
+                 (x + 6, r.y + 12), DIM, 12, maxw=r.right - x - 14)
+            return
+        at, stop = radio.scanning, radio.scanning.get("stop")
+        x = r.right - 8
+        for label, do, show in (("Stop scanning", radio.back, True), ("Mute" if not radio.muted else "Unmute", radio.toggle_mute, True),
+                                ("Open live view", lambda: self._open_stop(at), stop), ("Skip", radio.skip, stop)):
+            if show:
+                w = sp.font(13, True).size(label)[0] + 22
+                x -= w
+                add(x, label, do, w=w, col=(120, 42, 48) if label == "Stop scanning" else None)
+                x -= 8
+        left = r.x + 8
+        if not stop:
+            dot(surf, (left + 10, r.centery), BLUE if time.time() % 1 < 0.6 else GRID, 5)
+            msg = f"Scanning {radio.job['name']}" + (f"   {at['mhz']:.1f} MHz   {signals.service_at(at['mhz']).label}" if at else "...")
+            text(surf, msg, (left + 24, r.y + 11), FG, 14, maxw=x - left - 30)
+            return
+        held = stop["held"]
+        left = add(left, "Continue scanning" if held else "Stay on this", lambda: radio.hold_scan(not held), active=True, w=150)
+        sig = next((s for s in radio.signals() if abs(s["freq_mhz"] - stop["mhz"]) < 0.006), None) or signals.spot(stop["mhz"])
+        left += 6 + text(surf, f"{stop['mhz']:.4f}".rstrip("0").rstrip(".") + " MHz", (left + 6, r.y + 10), FG, 16, True) + 12
+        when = "staying here" if held else f"next in {stop['left']:.0f} s"
+        tail = when if radio.live.get("sound") != "none" or stop["mode"] in ("ism", "adsb") else when + "   (no speaker found)"
+        w = sp.font(12).size(tail)[0]
+        if x - left > w + 60:
+            text(surf, sig["name"] or sig["what"], (left, r.y + 12), sp.kind_col(sig["kind"]), 13, True, maxw=x - left - w - 20)
+            text(surf, tail, (x - 4, r.y + 12), GREEN if held else DIM, 12, right=True)
+
+    def _open_stop(self, at):
+        s = next((s for s in self.svc.radio.signals() if abs(s["freq_mhz"] - at["mhz"]) < 0.006), None)
+        self.open_signal(self.svc, s or signals.spot(at["mhz"]))
 
     def _set_filter(self, i):
         self.filter, self.zoom = i, FILTERS[i][2] or FULL
@@ -334,7 +390,7 @@ class IdentifyView:
         for i, (name, kinds, _z) in enumerate(FILTERS):
             n = sum(1 for s in sigs if not kinds or s["kind"] in kinds)
             x = button(surf, self.hits, offset, x, body.y, f"{name} {n}" if n else name,
-                       lambda i=i: self._set_filter(i), active=self.filter == i)
+                       lambda i=i: self._scan(i), active=self.filter == i)
         kinds = FILTERS[self.filter][1]
         sigs = [s for s in sigs if not kinds or s["kind"] in kinds]
         ch = max(190, body.h * 38 // 100)
@@ -388,7 +444,13 @@ class IdentifyView:
                           (f"+{db:.0f} dB" if db is not None else "-", GREEN if (db or 0) >= 25 else FG),
                           (word, acol), (fmt_age(max(0, now - s["seen"])) + " ago", DIM), ("", DIM)],
                          lambda s=s: self.open_signal(svc, s), ACTION[s["mode"]]))
-        y = box.bottom + 12
+        at = svc.radio.scanning
+        if svc.radio.scan_on and at and lo <= at["mhz"] <= hi:              # where the scanner is
+            px, col2 = int(ax.px(at["mhz"])), GREEN if at.get("stop") else BLUE
+            pygame.draw.line(surf, col2, (px, plot.y), (px, plot.bottom), 2)
+            pygame.draw.polygon(surf, col2, [(px - 6, plot.y), (px + 6, plot.y), (px, plot.y + 8)])
+        self._scan_bar(surf, svc.radio, pygame.Rect(body.x, box.bottom + 8, body.w, 38), offset)
+        y = box.bottom + 56
         empty = (f"The RTL-SDR isn't listening ({light['line']}). Its switch is on RF SPECTRUM." if light["state"] != "on"
                  else "Nothing of this kind heard yet." if svc.radio.sweeps else
                  "Nothing here yet. The first sweep takes about 35 s.")
