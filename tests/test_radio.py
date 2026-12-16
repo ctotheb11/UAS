@@ -556,6 +556,30 @@ def test_scanning_starts_only_from_its_button(monkeypatch, tmp_path):
         st.close()
 
 
+def test_measuring_a_device_at_3_ft(monkeypatch, tmp_path):
+    sm, st, win, pygame = _station(monkeypatch, tmp_path)
+    key = "ble:5A:11:22:33:44:01"
+    try:
+        st.rf.book.feed_ble(key[4:], -52, 0x004C, 0x07, [], "buds")
+        st.set_tab("identify")
+        st.idv.show("ble")
+        st.idv.sel = ("ble", key)
+        st.draw(win, True)
+        before = st.idv._far(st.idv.all_lists[2][0], "ble")
+
+        def press():
+            st.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=st.idv.near_btn.hit.center))
+            st.draw(win, True)
+        press()
+        assert st.state["at_3ft"] == {key: -52.0} and st.idv.sel            # and the window stays open
+        lo, hi = st.idv._far(st.idv.all_lists[2][0], "ble")
+        assert lo < 3.3 < hi and hi - lo < before[1] - before[0]
+        press()
+        assert st.state["at_3ft"] == {}
+    finally:
+        st.close()
+
+
 def test_every_page_draws_and_opens_signals(monkeypatch, tmp_path):
     sm, st, win, pygame = _station(monkeypatch, tmp_path)
     r, sent = st.rf.radio, []

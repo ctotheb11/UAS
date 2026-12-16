@@ -21,7 +21,7 @@ from rfsurvey.identify import network_groups
 from rfsurvey.scan import plan as can_scan
 
 from . import spectrum as sp
-from . import viewable
+from . import ranging, viewable
 from .radio import delete_recording, recordings, rename_recording
 from .rf import LIGHT
 from .ui import (BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PURPLE, PANEL, text, panel, Button, sparkline,
@@ -93,6 +93,8 @@ class IdentifyView:
         self.channel = None               # only this Wi-Fi channel
         self.mine_btn = Button("Mark as mine", "mine")
         self.close_btn = Button("Close", "close")
+        self.near_btn = Button("It's 3 ft away now", "near")
+        self.near_now = None              # strength to remember when that's pressed
         self.view_btn = Button("VIEW", "view")
         self.current_view = None
         self.hits = []                    # (window rect, do(pos))
@@ -112,6 +114,10 @@ class IdentifyView:
             if self.mine_btn.clicked(pos):
                 now_mine = state.toggle_mine(self.sel[1])
                 return "marked as yours: greyed out, listed last, no alerts" if now_mine else "no longer marked as yours"
+            if self.near_now is not None and self.near_btn.clicked(pos):
+                key, known = self.sel[1], self.sel[1] in state["at_3ft"]
+                state.set_3ft(key, None if known else self.near_now)
+                return "measurement cleared" if known else "measured: its distance is more accurate now"
             if self.close_btn.clicked(pos) or not self.box_hit.collidepoint(pos):
                 self.sel = None
             return ""
@@ -296,6 +302,7 @@ class IdentifyView:
     # -- drawing -------------------------------------------------------------
     def draw(self, surf, svc, offset, state, history, scale=1.0):
         self.hits, self.wheels, self.svc, self.scale = [], [], svc, scale
+        self.state, self.history = state, history
         self.box_hit = pygame.Rect(0, 0, 0, 0)
         labels = bool(state["labels"])
         if self.viewing and svc.radio.job is None:       # switched off meanwhile
@@ -337,6 +344,12 @@ class IdentifyView:
             self._details(surf, offset, state, history, nets, talk, ble)
         else:
             self.current_view = None
+
+    def _far(self, r, kind):
+        """Likely distance in feet (nearest, farthest)."""
+        kind = "drone" if r.get("kind") == "drone" and kind == "wifi" else kind
+        return ranging.feet(ranging.steady(self.history.device_series(r["key"]), r["rssi"]), kind,
+                            self.state["at_3ft"].get(r["key"]))
 
     # -- a list with columns --------------------------------------------------
     def _table(self, surf, rect, name, cols, rows, offset, empty, sort=None, tools=()):
@@ -510,13 +523,13 @@ class IdentifyView:
         text(surf, f"Networks{only}", (body.x + 8, y), FG, 14, True)
         rows = [([(", ".join(map(str, g["channels"])), FG), (str(sp.CHANNEL_MHZ.get(g["channel"], "")), DIM),
                   (g["ssid"] or "(hidden)", MINE_COL if g["mine"] else KIND_COL.get(g["kind"], FG)),
-                  (f"{g['rssi']} dBm", _sig_col(g["rssi"])),
-                  ("encrypted (WPA)" if g["secured"] else "NOT encrypted", DIM if g["secured"] else AMBER),
+                  (f"{g['rssi']} dBm", _sig_col(g["rssi"])), (ranging.words(self._far(g, "wifi")), FG),
+                  ("encrypted" if g["secured"] else "NOT encrypted", DIM if g["secured"] else AMBER),
                   (g["bssids"][0] + (f"  +{g['aps'] - 1}" if g["aps"] > 1 else ""), DIM), (g["vendor"] or g["what"], DIM)],
                  lambda g=g: setattr(self, "sel", ("wifi", g["key"])), None) for g in nets]
         self._table(surf, (body.x + 8, y + 22, lw - 16, body.bottom - y - 22), "wifi",
-                    [("Channel", 8, None), ("MHz", 7, None), ("Name", 22, None), ("Signal", 10, None),
-                     ("Security", 16, None), ("Address", 22, None), ("Maker", 15, None)], rows, offset, self._waiting(light))
+                    [("Channel", 8, None), ("MHz", 7, None), ("Name", 20, None), ("Signal", 10, None),
+                     ("Distance?", 13, None), ("Security", 15, None), ("Address", 19, None), ("Maker", 11, None)], rows, offset, self._waiting(light))
         x = body.x + lw + 8
         text(surf, "Who is using the airtime", (x, y), FG, 14, True)
         if "download" in svc.vendor_status or "fail" in svc.vendor_status:
@@ -559,12 +572,14 @@ class IdentifyView:
         for d in ble:
             here, mine = history.present_for(d["key"]), d["mine"]
             rows.append(([(f"{d['rssi']} dBm", MINE_COL if mine else _sig_col(d["rssi"])),
+                          (ranging.words(self._far(d, "ble")) + (" *" if d["key"] in self.state["at_3ft"] else ""),
+                           MINE_COL if mine else FG),
                           (d.get("name") or "-", FG if d.get("name") else DIM),
                           (d["what"], MINE_COL if mine else KIND_COL.get(d["kind"], FG)), (d["maker"] or "-", DIM),
                           (d["mac"], DIM), (fmt_age(here) if here else "-", DIM)],
                          lambda d=d: setattr(self, "sel", ("ble", d["key"])), None))
         self._table(surf, (body.x + 8, y, body.w - 8, body.bottom - y), "ble",
-                    [("Signal", 9, None), ("Name", 20, None), ("What it is", 34, None), ("Maker", 16, None),
+                    [("Signal", 9, None), ("Distance?", 11, None), ("Name", 18, None), ("What it is", 29, None), ("Maker", 16, None),
                      ("Address", 16, None), ("Here for", 8, None)], rows, offset, self._waiting(light))
 
     # -- CC2500 ----------------------------------------------------------------------------
@@ -692,6 +707,10 @@ class IdentifyView:
         vals = [r for _, r in series]
         if vals:
             lines.append(("signal", f"now {vals[-1]} dBm, range {min(vals)} to {max(vals)} dBm"))
+        if item is not None:
+            known = key in state["at_3ft"]
+            lines.append(("distance", f"about {ranging.words(self._far(item, kind))}" +
+                          ("  (measured at 3 ft)" if known else "  (rough guess: walls count as distance)")))
         here = history.present_for(key, now)
         if here:
             lines.append(("heard for", fmt_age(here) + " (this session, continuously)"))
@@ -744,5 +763,9 @@ class IdentifyView:
             bx = self.view_btn.draw(surf, (bx, by), offset, active=True) + 10
         self.mine_btn.label = "Not mine" if state.is_mine(key) else "Mark as mine"
         bx = self.mine_btn.draw(surf, (bx, by), offset, active=state.is_mine(key)) + 10
+        self.near_now = ranging.steady(series, item["rssi"], now, 10) if item else None
+        if item:
+            self.near_btn.label = "Clear 3 ft measurement" if key in state["at_3ft"] else "It's 3 ft away now"
+            bx = self.near_btn.draw(surf, (bx, by), offset) + 10
         self.close_btn.draw(surf, (bx, by), offset)
-        text(surf, "Esc or click outside to close", (box.right - 18, by + 7), DIM, 12, right=True)
+        text(surf, "Esc to close", (box.right - 18, by + 7), DIM, 12, right=True)

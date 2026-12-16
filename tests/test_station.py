@@ -60,6 +60,26 @@ def test_decode_basic_id_and_operator():
     assert op["operator_id"] == "FIN87astrdge12k8"
 
 
+def test_distance_from_strength(tmp_path):
+    from station import ranging
+    from station.state import UiState
+    near, far = ranging.feet(-59, "ble"), ranging.feet(-90, "ble")
+    assert near[0] < 3.3 < near[1] and far[0] > near[1]                  # weaker = farther
+    known = ranging.feet(-79, "ble", at_3ft=-59)
+    guess = ranging.feet(-79, "ble")
+    assert guess[0] < known[0] and known[1] < guess[1]                    # measuring narrows it
+    assert known[0] < 14 and known[1] > 32.8                              # 20 dB: 33 ft in the open, 14 through rooms
+    assert ranging.words((0.4, 3)) == "under 4 ft" and ranging.words((12, 47)) == "10-45 ft"
+    assert ranging.steady([(99, -60), (99.5, -90), (100, -62), (10, -20)], -50, now=100) == -62
+    s = UiState(str(tmp_path / "s.yaml"))
+    s.set_3ft("ble:AA", -55)
+    s.save()
+    assert UiState(str(tmp_path / "s.yaml"))["at_3ft"] == {"ble:AA": -55.0}
+    s.set_3ft("ble:AA", None)
+    assert s["at_3ft"] == {}
+    assert UiState(str(tmp_path / "none.yaml"))["at_3ft"] == {}           # nothing leaks into the defaults
+
+
 def test_tracker_merges_wifi_and_bluetooth_and_expires():
     t = RemoteIdTracker()
     t.feed("B", "AA:AA:AA:AA:AA:01", -70, basic_id().hex(), now=100)

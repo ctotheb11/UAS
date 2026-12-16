@@ -13,6 +13,7 @@ DEFAULTS = {
     "tab": None, "grid": False, "video_index": 0, "overlay": True, "range_m": None,
     "window": [1280, 800], "scale": 1.0, "sound": True, "labels": True, "stereo": True,
     "mine": [],          # keys of devices marked as yours: "wifi:<ssid>", "ble:<mac>", "mac:<mac>"
+    "at_3ft": {},        # device key -> its strength in dBm, measured from 3 ft away
 }
 SCALES = [1.0, 1.25, 1.5]
 
@@ -29,6 +30,7 @@ class UiState:
         except Exception:
             pass                                  # a damaged file just means defaults
         self.data["mine"] = list(self.data.get("mine") or [])
+        self.data["at_3ft"] = dict(self.data.get("at_3ft") or {})
         self._dirty_at = 0.0
 
     def __getitem__(self, k):
@@ -54,6 +56,14 @@ class UiState:
 
     def mine_set(self) -> set[str]:
         return set(self.data["mine"])
+
+    def set_3ft(self, key: str, rssi: float | None) -> None:
+        """Remember (or forget, None) how strong this device is from 3 ft."""
+        if rssi is None:
+            self.data["at_3ft"].pop(key, None)
+        else:
+            self.data["at_3ft"][key] = float(rssi)
+        self._dirty_at = self._dirty_at or time.time()
 
     # -- saving --------------------------------------------------------------
     def maybe_save(self, delay: float = 5.0) -> None:
