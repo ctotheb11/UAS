@@ -141,14 +141,15 @@ Test with no hardware: `python tools/mjpeg_test_server.py`, then pick the
 - **Bluetooth**: devices by strength, type, maker and address. Phones change address
   about every 15 minutes.
 - Click a Wi-Fi or Bluetooth row for details and its signal over the last 10 minutes.
-  **Mark as mine** greys your own devices out and stops their alerts.
+  **Mark as mine** shows your own devices in blue at the top of the list and stops their alerts.
 
 ### Distance
 
 The Wi-Fi and Bluetooth lists guess how far away each device is from its strength. It's a range, because walls, bodies and
 each device's own power matter as much as distance. To narrow it for one device, hold it 3 ft (1 m) from the ESP32,
-click its row and press **It's 3 ft away now** (marked * in the list). Phones change their Bluetooth address about
-every 15 minutes and lose the measurement. Radio signals on the RTL-SDR page have no distance: their transmitters range from
+click its row and press **It's 3 ft away now** (marked * in the list). Phones never show the address from
+their settings: they broadcast a made-up one that changes about every 15 minutes. A measurement is therefore also used, a
+little less precisely, for other devices of the same type. To find your phone, hold it against the ESP32: it jumps to the top. Radio signals on the RTL-SDR page have no distance: their transmitters range from
 milliwatts to a million watts. Drones with Remote ID and aircraft send their position, so DETECT shows the real one.
 
 ### Scanning

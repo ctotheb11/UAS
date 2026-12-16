@@ -29,7 +29,7 @@ from .ui import (BG, FG, DIM, GRID, GREEN, RED, AMBER, BLUE, CYAN, PURPLE, PANEL
 from .viewer import Viewer, button, open_folder, wrap
 
 KIND_COL = {"drone": CYAN, "tracker": AMBER, "hotspot": PURPLE, "camera": PURPLE}
-MINE_COL = (88, 94, 102)
+MINE_COL = (95, 165, 255)          # your own devices
 PAGES = [("rtl", "RTL-SDR"), ("wifi", "Wi-Fi"), ("ble", "Bluetooth"), ("cc", "CC2500"), ("rec", "Recordings")]
 FILTERS = [   # name, kinds (None = all), MHz shown on the chart (None = everything)
     ("All", None, None), ("FM radio", {"fm"}, (87, 109)), ("Television", {"tv"}, (52, 612)),
@@ -65,8 +65,9 @@ def current_lists(svc, mine: set[str]):
     for d in ble:
         d["key"] = f"ble:{d['mac']}"
         d["mine"] = d["key"] in mine
-    mine_last = lambda rows: sorted(rows, key=lambda r: r["mine"])       # stable: keeps each list's order
-    return mine_last(nets), mine_last(talk), mine_last(ble)
+    mine_first = lambda rows: sorted(rows, key=lambda r: not r["mine"])      # stable: keeps each list's order
+    ble.sort(key=lambda d: (d["kind"] != "drone", -d["rssi"]))      # strongest first, so what you hold close is on top
+    return mine_first(nets), mine_first(talk), mine_first(ble)
 
 
 def heard_now(nets, talk, ble) -> dict[str, int]:
@@ -95,6 +96,7 @@ class IdentifyView:
         self.close_btn = Button("Close", "close")
         self.near_btn = Button("It's 3 ft away now", "near")
         self.near_now = None              # strength to remember when that's pressed
+        self.near_type = ""               # and the type of device it's remembered for
         self.view_btn = Button("VIEW", "view")
         self.current_view = None
         self.hits = []                    # (window rect, do(pos))
@@ -113,10 +115,12 @@ class IdentifyView:
                 return ("action", act)
             if self.mine_btn.clicked(pos):
                 now_mine = state.toggle_mine(self.sel[1])
-                return "marked as yours: greyed out, listed last, no alerts" if now_mine else "no longer marked as yours"
+                return "marked as yours: blue, listed first, no alerts" if now_mine else "no longer marked as yours"
             if self.near_now is not None and self.near_btn.clicked(pos):
                 key, known = self.sel[1], self.sel[1] in state["at_3ft"]
-                state.set_3ft(key, None if known else self.near_now)
+                for k in (key, self.near_type):
+                    if k:
+                        state.set_3ft(k, None if known else self.near_now)
                 return "measurement cleared" if known else "measured: its distance is more accurate now"
             if self.close_btn.clicked(pos) or not self.box_hit.collidepoint(pos):
                 self.sel = None
@@ -349,7 +353,7 @@ class IdentifyView:
         """Likely distance in feet (nearest, farthest)."""
         kind = "drone" if r.get("kind") == "drone" and kind == "wifi" else kind
         return ranging.feet(ranging.steady(self.history.device_series(r["key"]), r["rssi"]), kind,
-                            self.state["at_3ft"].get(r["key"]))
+                            *ranging.measured(r, self.state["at_3ft"]))
 
     # -- a list with columns --------------------------------------------------
     def _table(self, surf, rect, name, cols, rows, offset, empty, sort=None, tools=()):
@@ -572,9 +576,9 @@ class IdentifyView:
         for d in ble:
             here, mine = history.present_for(d["key"]), d["mine"]
             rows.append(([(f"{d['rssi']} dBm", MINE_COL if mine else _sig_col(d["rssi"])),
-                          (ranging.words(self._far(d, "ble")) + (" *" if d["key"] in self.state["at_3ft"] else ""),
+                          (ranging.words(self._far(d, "ble")) + (" *" if ranging.measured(d, self.state["at_3ft"])[0] is not None else ""),
                            MINE_COL if mine else FG),
-                          (d.get("name") or "-", FG if d.get("name") else DIM),
+                          (d.get("name") or "-", MINE_COL if mine else FG if d.get("name") else DIM),
                           (d["what"], MINE_COL if mine else KIND_COL.get(d["kind"], FG)), (d["maker"] or "-", DIM),
                           (d["mac"], DIM), (fmt_age(here) if here else "-", DIM)],
                          lambda d=d: setattr(self, "sel", ("ble", d["key"])), None))
@@ -710,7 +714,8 @@ class IdentifyView:
         if item is not None:
             known = key in state["at_3ft"]
             lines.append(("distance", f"about {ranging.words(self._far(item, kind))}" +
-                          ("  (measured at 3 ft)" if known else "  (rough guess: walls count as distance)")))
+                          ("  (measured at 3 ft)" if known else "  (one like it was measured at 3 ft)"
+                           if ranging.measured(item, state["at_3ft"])[0] is not None else "  (rough guess: walls count as distance)")))
         here = history.present_for(key, now)
         if here:
             lines.append(("heard for", fmt_age(here) + " (this session, continuously)"))
@@ -763,6 +768,7 @@ class IdentifyView:
             bx = self.view_btn.draw(surf, (bx, by), offset, active=True) + 10
         self.mine_btn.label = "Not mine" if state.is_mine(key) else "Mark as mine"
         bx = self.mine_btn.draw(surf, (bx, by), offset, active=state.is_mine(key)) + 10
+        self.near_type = ranging.type_key(item) if item else ""
         self.near_now = ranging.steady(series, item["rssi"], now, 10) if item else None
         if item:
             self.near_btn.label = "Clear 3 ft measurement" if key in state["at_3ft"] else "It's 3 ft away now"

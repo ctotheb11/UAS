@@ -571,9 +571,20 @@ def test_measuring_a_device_at_3_ft(monkeypatch, tmp_path):
             st.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=st.idv.near_btn.hit.center))
             st.draw(win, True)
         press()
-        assert st.state["at_3ft"] == {key: -52.0} and st.idv.sel            # and the window stays open
+        assert st.state["at_3ft"][key] == -52.0 and st.idv.sel              # and the window stays open
         lo, hi = st.idv._far(st.idv.all_lists[2][0], "ble")
         assert lo < 3.3 < hi and hi - lo < before[1] - before[0]
+        st.rf.book.feed_ble("6B:99:22:33:44:07", -52, 0x004C, 0x07, [], "")     # the same phone with a new address
+        st.draw(win, True)
+        new = next(d for d in st.idv.all_lists[2] if d["key"] != key)
+        a, b = st.idv._far(new, "ble")
+        assert a < lo and hi < b and b / a < before[1] / before[0]              # still better than a guess
+        st.rf.book.feed_ble("EF:99:22:33:44:08", -80, 0x004C, 0x12, [], "")     # a tracker farther away isn't listed above it
+        st.draw(win, True)
+        assert [d["rssi"] for d in st.idv.all_lists[2]] == [-52, -52, -80]
+        st.state.toggle_mine(new["key"])
+        st.draw(win, True)
+        assert st.idv.all_lists[2][0]["key"] == new["key"]                      # yours come first
         press()
         assert st.state["at_3ft"] == {}
     finally:

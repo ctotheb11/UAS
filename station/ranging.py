@@ -10,7 +10,8 @@ import time
 
 AT_3FT = {          # typical dBm on the ESP32 from 3 ft (1 m)
     "ble": -59, "wifi": -35, "talker": -42, "drone": -42}
-SPREAD, SPREAD_MEASURED = 7, 2       # how much devices differ from that, dB
+SPREAD, SPREAD_TYPE, SPREAD_MEASURED = 7, 4, 2     # how much devices differ from that, dB: unmeasured; one of the same
+                                                   # type measured; this one measured
 OPEN, ROOMS = 2.0, 3.2               # n, in the open and through walls
 FT = 3.281
 
@@ -22,11 +23,24 @@ def steady(series, rssi, now=None, seconds=20) -> float:
     return vals[len(vals) // 2] if vals else rssi
 
 
-def feet(rssi: float, kind: str, at_3ft: float | None = None) -> tuple[float, float]:
-    """(nearest, farthest) likely distance in feet. at_3ft: this very device's own strength there, if measured."""
-    ref, spread = (AT_3FT[kind], SPREAD) if at_3ft is None else (at_3ft, SPREAD_MEASURED)
+def feet(rssi: float, kind: str, at_3ft: float | None = None,
+         spread: float = SPREAD_MEASURED) -> tuple[float, float]:
+    """(nearest, farthest) likely distance in feet. at_3ft: its strength there, if measured, give or take `spread`."""
+    ref, spread = (AT_3FT[kind], SPREAD) if at_3ft is None else (at_3ft, spread)
     ends = [10 ** ((ref + s - rssi) / (10 * n)) for s in (-spread, spread) for n in (OPEN, ROOMS)]
     return min(ends) * FT, max(ends) * FT
+
+
+def type_key(d: dict) -> str:
+    """Where a measurement is kept for every device of this type: phones change address, so theirs would be lost."""
+    return f"type:{d['maker']}|{d['what']}" if d.get("maker") and d.get("company") is not None else ""
+
+
+def measured(d: dict, saved: dict) -> tuple[float | None, float]:
+    """(strength at 3 ft, how sure) from what's been measured: this device, else one of its type."""
+    if d["key"] in saved:
+        return saved[d["key"]], SPREAD_MEASURED
+    return saved.get(type_key(d)), SPREAD_TYPE
 
 
 def _nice(v: float) -> int:
